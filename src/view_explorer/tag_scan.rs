@@ -250,6 +250,16 @@ pub(super) fn pick_unprocessed(targets: &[PathBuf], stamps: &std::collections::H
         .collect()
 }
 
+/// 走査の結果と、処理済みとして扱ったファイルから、書くスタンプの一覧（名前, mtime, size）を作る。
+/// mtime・size は走査で読む前の値。走査のあとに変わったファイルは、次回また未処理になる。
+pub(super) fn stamp_rows(items: &[ScanItem], assumed: &[(String, i64, u64)]) -> Vec<(String, i64, u64)> {
+    items
+        .iter()
+        .filter_map(|it| Some((it.path.file_name()?.to_str()?.to_owned(), it.mtime, it.size)))
+        .chain(assumed.iter().cloned())
+        .collect()
+}
+
 /// 走査中のジョブ（背景スレッド＋進捗＋キャンセル）。
 pub(super) struct TagScanJob {
     total: usize,
@@ -399,6 +409,8 @@ impl NekoviewApp {
             }
         };
         self.tag_scan_job = None;
+        // 初回ダイアログで処理済みとして扱ったファイル（この走査の分）。候補があるときだけ、確定まで持ち越す。
+        let assumed = std::mem::take(&mut self.tag_scan_assumed);
         // 走査で分かった詳細・ページ数はキャッシュに書く（別フォルダへ移っていても、そのフォルダの分は有効）。
         self.record_scan_meta(&result);
         // 走査中に別フォルダへ移っていたら、結果は捨てる（別フォルダのタグ候補になってしまうため）。
@@ -420,6 +432,13 @@ impl NekoviewApp {
                 ).to_string()));
             }
             self.set_toast(text);
+            // 候補が1件も無い走査は、確定する試用が生まれない。ここで、対象のファイルを処理済みにする（そうしないと、増分の件数が減らない）。
+            if result.candidates.as_ref().is_none_or(|s| s.candidates.is_empty()) {
+                self.write_tag_scan_stamps_for(&result.dir, &stamp_rows(&result.items, &assumed));
+            } else {
+                // 候補があるときは、適用→試用の確定まで持ち越す（破棄・キャンセルでは書かない）。
+                self.tag_scan_assumed = assumed;
+            }
             // 候補があれば、確認ウィンドウ（1枚目）を開く。
             if let Some(set) = result.candidates.clone() {
                 let inputs = inputs_from_items(&result.items);
@@ -430,6 +449,22 @@ impl NekoviewApp {
             }
             self.tag_scan_result = Some(result);
         }
+    }
+
+    /// `dir` の cache.redb へ、タグ抽出の処理済みスタンプを書く（表示中のフォルダなら開いているDB、違えば開いて書く）。
+    pub(super) fn write_tag_scan_stamps_for(&mut self, dir: &Path, rows: &[(String, i64, u64)]) {
+        if rows.is_empty() {
+            return;
+        }
+        let db = if dir == self.current_dir {
+            self.cache_db.clone()
+        } else {
+            crate::neko_dir::neko_dir_for(dir, &self.config).and_then(|nd| crate::neko_dir::open_cache_db(&nd, dir))
+        };
+        if let Some(db) = db {
+            crate::neko_dir::write_tag_scan_stamps(&db, rows);
+        }
+        self.tag_incr_count = None;
     }
 
     /// 走査結果の詳細・ページ数を、そのフォルダの cache.redb に一括で書く（リストの列がすぐ埋まる）。
@@ -530,6 +565,27 @@ mod tests {
 
     fn run(dir: &Path, targets: &[PathBuf]) -> TagScanResult {
         run_scan(dir.to_path_buf(), targets, None, &AtomicUsize::new(0), &AtomicBool::new(false))
+    }
+
+    #[test]
+    fn stamp_rows_cover_scanned_items_and_assumed_files() {
+        let dir = temp_dir("stamp_rows");
+        let a = write_zip(&dir, "a.zip", &[("0001.jpg", b"x")]);
+        let b = write_zip(&dir, "b.zip", &[("0001.jpg", b"yy")]);
+        let r = run(&dir, &[a.clone(), b]);
+        let assumed = vec![("tagged.zip".to_string(), 7, 8)];
+        let rows = stamp_rows(&r.items, &assumed);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], ("a.zip".to_string(), crate::neko_dir::file_mtime(&a), crate::neko_dir::file_size(&a)));
+        assert_eq!(rows[2], ("tagged.zip".to_string(), 7, 8));
+        // 書いたスタンプで、同じファイルは未処理でなくなる。
+        let db_dir = dir.join("db");
+        let db = crate::neko_dir::open_cache_db(&db_dir, &dir).unwrap();
+        crate::neko_dir::write_tag_scan_stamps(&db, &rows);
+        let stamps = crate::neko_dir::read_tag_scan_stamps(&db);
+        let stat = |p: &Path| (crate::neko_dir::file_mtime(p), crate::neko_dir::file_size(p));
+        assert!(pick_unprocessed(&[a.clone()], &stamps, stat).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -225,6 +225,7 @@ mod tests {
                 TrialFile { dir: dir.clone(), name: "b.zip".into(), added: vec![], removed: vec![] },
                 TrialFile { dir: dir.clone(), name: "gone.zip".into(), added: vec![4], removed: vec![] },
             ],
+            ..Default::default()
         };
         let r = record_from_trial(&db, &rec);
         assert_eq!(r, RecordReport { recorded: 1, failed: 1 });

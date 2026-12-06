@@ -30,6 +30,12 @@ pub(crate) struct TrialFile {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TrialRecord {
     pub files: Vec<TrialFile>,
+    /// 走査したフォルダ（インクリメンタル走査の「処理済み」スタンプを書く先）。旧い記録には無い（None）。
+    #[serde(default)]
+    pub stamp_dir: Option<PathBuf>,
+    /// 走査の対象だったファイル（名前, mtime, size）。確定のときだけ、`stamp_dir` の cache.redb へスタンプとして書く。破棄では書かない。
+    #[serde(default)]
+    pub stamps: Vec<(String, i64, u64)>,
 }
 
 fn record_path(root: &Path) -> PathBuf {
@@ -129,19 +135,23 @@ mod tests {
                 TrialFile { dir: PathBuf::from("/a/b"), name: "x.zip".into(), added: vec![3, 4], removed: vec![] },
                 TrialFile { dir: PathBuf::from("/a/c"), name: "日本語.cbz".into(), added: vec![9], removed: vec![2] },
             ],
+            stamp_dir: Some(PathBuf::from("/a/b")),
+            stamps: vec![("x.zip".into(), 100, 2000), ("日本語.cbz".into(), 5, 6)],
         };
         assert!(rec.save(&root));
         assert_eq!(TrialRecord::load(&root), Some(rec.clone()));
         assert_eq!(rec.added_total(), 3);
         // 上書き保存。
-        let rec2 = TrialRecord { files: vec![rec.files[1].clone()] };
+        let rec2 = TrialRecord { files: vec![rec.files[1].clone()], ..Default::default() };
         assert!(rec2.save(&root));
         assert_eq!(TrialRecord::load(&root), Some(rec2));
         TrialRecord::remove(&root);
         assert_eq!(TrialRecord::load(&root), None);
         // `removed` を持たない旧い記録も読める。
         std::fs::write(record_path(&root), r#"{"files":[{"dir":"/a","name":"x.zip","added":[1]}]}"#).unwrap();
-        assert_eq!(TrialRecord::load(&root).unwrap().files[0].removed, Vec::<u64>::new());
+        let old = TrialRecord::load(&root).unwrap();
+        assert_eq!(old.files[0].removed, Vec::<u64>::new());
+        assert_eq!((old.stamp_dir, old.stamps), (None, vec![]), "スタンプを持たない旧い記録も読める");
         // 壊れたファイルは None。
         std::fs::write(record_path(&root), "{ broken").unwrap();
         assert_eq!(TrialRecord::load(&root), None);

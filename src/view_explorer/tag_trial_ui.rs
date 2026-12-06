@@ -99,11 +99,13 @@ impl NekoviewApp {
         crate::tag_master_gen::snapshot_before_save(&root, self.tag_master_gen_keep(), true);
         if crate::tag_manager::promote_trial(&root) {
             // 自動付与で足したタグIDを、ファイルごとの記録（DB）へ移す。再抽出で「前回分を外して付け直す」ための元になる。
-            let report = self
-                .spread_db
-                .as_ref()
-                .map(|db| crate::tag_auto_record::record_from_trial(db, &TrialRecord::load(&root).unwrap_or_default()))
-                .unwrap_or_default();
+            let record = TrialRecord::load(&root).unwrap_or_default();
+            let report = self.spread_db.as_ref().map(|db| crate::tag_auto_record::record_from_trial(db, &record)).unwrap_or_default();
+            // 走査の対象だったファイルを、タグ抽出の処理済みにする（インクリメンタル走査の記録。不採用にした候補のファイルも含む）。
+            if let Some(dir) = record.stamp_dir.as_ref() {
+                self.write_tag_scan_stamps_for(dir, &record.stamps);
+            }
+            self.tag_scan_assumed.clear();
             TrialRecord::remove(&root);
             self.tag_trial_active = false;
             if report.failed > 0 {

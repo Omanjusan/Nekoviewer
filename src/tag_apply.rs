@@ -320,6 +320,8 @@ pub(crate) fn write_file_tags(
 /// 足したタグがあるファイルの記録（破棄で外す元）。
 pub(crate) fn trial_record_of(changes: &[FileChange]) -> TrialRecord {
     TrialRecord {
+        stamp_dir: None,
+        stamps: Vec::new(),
         files: changes
             .iter()
             .filter_map(|c| {

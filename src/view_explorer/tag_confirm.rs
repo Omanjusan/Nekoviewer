@@ -2031,6 +2031,13 @@ impl NekoviewApp {
             return;
         }
         let paths = st.paths.clone();
+        // この走査の対象を、試用の記録へ持ち越す（確定のときだけスタンプにする）。走査結果が、この確認窓のものと食い違うときは持ち越さない。
+        let (stamp_dir, stamps) = match self.tag_scan_result.as_ref() {
+            Some(r) if r.items.len() == paths.len() && r.dir == self.current_dir => {
+                (Some(r.dir.clone()), super::tag_scan::stamp_rows(&r.items, &self.tag_scan_assumed))
+            }
+            _ => (None, Vec::new()),
+        };
         let detach = st.reattach;
         let root = self.config.config_root.clone();
         let keep = self.config.backup_generations as usize;
@@ -2051,7 +2058,12 @@ impl NekoviewApp {
             // 適用は仮マスターに書く。本物のマスターは、確定するまで変えない。
             let save_master =
                 || crate::tag_manager::save_slot(&root, crate::tag_manager::Slot::Trial, &worker_master, worker_next);
-            let save_record = |r: &crate::tag_trial::TrialRecord| r.save(&root);
+            let save_record = |r: &crate::tag_trial::TrialRecord| {
+                let mut r = r.clone();
+                r.stamp_dir = stamp_dir.clone();
+                r.stamps = stamps.clone();
+                r.save(&root)
+            };
             let out = run_apply(&db, &paths, &plan, &worker_master, detach, &backup, &save_master, &save_record);
             let _ = tx.send(out);
             ctx.request_repaint();
