@@ -216,6 +216,30 @@ pub(super) fn inputs_from_items(items: &[ScanItem]) -> Vec<CandidateInput> {
         .collect()
 }
 
+/// 走査のモード。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum TagScanMode {
+    /// 全ファイル走査: 処理済み・未処理に関わらず全ファイルを対象にする。
+    #[default]
+    Full,
+    /// インクリメンタル走査: タグ抽出が未処理のファイルだけを対象にする。
+    Incremental,
+}
+
+/// `targets` のうち、タグ抽出が未処理のものだけを返す（順序は保つ）。`stat` は（mtime, size）を返す。
+/// スタンプが無い、または mtime・size が違うものが未処理。
+pub(super) fn pick_unprocessed(targets: &[PathBuf], stamps: &std::collections::HashMap<String, (i64, u64)>, stat: impl Fn(&Path) -> (i64, u64)) -> Vec<PathBuf> {
+    targets
+        .iter()
+        .filter(|p| {
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else { return true };
+            let (mtime, size) = stat(p);
+            crate::neko_dir::is_tag_scan_unprocessed(stamps, name, mtime, size)
+        })
+        .cloned()
+        .collect()
+}
+
 /// 走査中のジョブ（背景スレッド＋進捗＋キャンセル）。
 pub(super) struct TagScanJob {
     total: usize,
@@ -300,11 +324,26 @@ impl NekoviewApp {
         )
     }
 
+    /// インクリメンタル走査の対象（`tag_scan_targets` のうち、タグ抽出が未処理のもの）。
+    pub(super) fn tag_incremental_targets(&self) -> Vec<PathBuf> {
+        let stamps = self.cache_db.as_ref().map(crate::neko_dir::read_tag_scan_stamps).unwrap_or_default();
+        pick_unprocessed(&self.tag_scan_targets(), &stamps, |p| (crate::neko_dir::file_mtime(p), crate::neko_dir::file_size(p)))
+    }
+
+    /// `tag_scan_mode_pending` のモードで、走査を始める（学習の案内を経由しても、押したボタンのモードで走る）。
     pub(super) fn start_tag_scan(&mut self) {
         if !self.can_start_tag_scan() {
             return;
         }
-        let targets = self.tag_scan_targets();
+        let mode = self.tag_scan_mode_pending;
+        let targets = match mode {
+            TagScanMode::Full => self.tag_scan_targets(),
+            TagScanMode::Incremental => self.tag_incremental_targets(),
+        };
+        if targets.is_empty() {
+            return;
+        }
+        self.tag_scan_mode = mode;
         self.tag_scan_result = None;
         self.tag_scan_job = Some(TagScanJob::spawn(
             self.current_dir.clone(),
@@ -462,6 +501,23 @@ mod tests {
 
     fn run(dir: &Path, targets: &[PathBuf]) -> TagScanResult {
         run_scan(dir.to_path_buf(), targets, None, &AtomicUsize::new(0), &AtomicBool::new(false))
+    }
+
+    #[test]
+    fn pick_unprocessed_keeps_only_files_without_a_current_stamp() {
+        let mut stamps = std::collections::HashMap::new();
+        stamps.insert("done.zip".to_string(), (100, 10));
+        stamps.insert("changed.zip".to_string(), (100, 10));
+        let targets: Vec<PathBuf> = ["done.zip", "changed.zip", "new.zip"].iter().map(|n| PathBuf::from("/x").join(n)).collect();
+        let stat = |p: &Path| match p.file_name().and_then(|n| n.to_str()) {
+            Some("changed.zip") => (101, 10),
+            _ => (100, 10),
+        };
+        let got = pick_unprocessed(&targets, &stamps, stat);
+        let names: Vec<_> = got.iter().filter_map(|p| p.file_name().and_then(|n| n.to_str())).collect();
+        assert_eq!(names, ["changed.zip", "new.zip"], "スタンプ済みで現物と同じものは除き、変更・新規は残す");
+        // スタンプが1件も無ければ全部が未処理。
+        assert_eq!(pick_unprocessed(&targets, &Default::default(), stat).len(), 3);
     }
 
     #[test]

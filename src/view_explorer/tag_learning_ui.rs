@@ -65,7 +65,8 @@ impl NekoviewApp {
     }
 
     /// 一括取得ボタンから呼ぶ。学習データが無く、案内を止めていないときは、先に学習の案内を出す。
-    pub(super) fn request_tag_scan(&mut self) {
+    pub(super) fn request_tag_scan(&mut self, mode: super::tag_scan::TagScanMode) {
+        self.tag_scan_mode_pending = mode;
         if self.tag_learned.is_empty() && !self.config.tag_learn_intro_hidden && self.tag_learn.is_none() {
             let mut st = TagLearn::open(self);
             st.stage = LearnStage::Intro;

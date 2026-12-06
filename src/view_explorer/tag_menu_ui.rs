@@ -6,6 +6,7 @@
 use crate::i18n;
 use crate::tag_confirm_text as ctext;
 
+use super::tag_scan::TagScanMode;
 use super::NekoviewApp;
 
 impl NekoviewApp {
@@ -32,6 +33,7 @@ impl NekoviewApp {
         ui.vertical_centered(|ui| {
             if ui.button(i18n::render(|t| t.tag_panel_manager_button().to_string())).clicked() {
                 self.tag_entry_menu_open = true;
+                self.tag_incr_count = None;
             }
         });
     }
@@ -45,6 +47,18 @@ impl NekoviewApp {
         let enabled = self.can_start_tag_scan();
         let trial = self.tag_trial_active;
         let targets = self.tag_scan_targets().len();
+        let incr_count = if enabled {
+            match self.tag_incr_count {
+                Some(n) => n,
+                None => {
+                    let n = self.tag_incremental_targets().len();
+                    self.tag_incr_count = Some(n);
+                    n
+                }
+            }
+        } else {
+            0
+        };
         let (excluded_raw, excluded_invalid) = self.tag_scan_excluded();
         let excluded_total = excluded_raw + excluded_invalid;
         let rules_on = self.tag_rules.rules.iter().filter(|r| r.enabled).count();
@@ -87,8 +101,16 @@ impl NekoviewApp {
             } else {
                 i18n::as_ja(|| i18n::render(|t| t.tag_scan_unavailable_hint().to_string()))
             };
-            if main_button(ui, enabled, &reason) {
-                pick = Some(EntryPick::Scan);
+            if main_button(ui, ctext::menu_main_title(), None, ctext::menu_main_sub(), enabled, &reason) {
+                pick = Some(EntryPick::Scan(TagScanMode::Full));
+            }
+            ui.add_space(8.0);
+            // インクリメンタル走査: 未処理が0件なら押せない（理由はホバー）。試用中などは全ファイル走査と同じ理由。
+            let incr_enabled = enabled && incr_count > 0;
+            let incr_reason = if enabled { i18n::as_ja(|| ctext::menu_incr_none_hint().to_string()) } else { reason.clone() };
+            let incr_count_text = if enabled { Some(ctext::menu_incr_count(incr_count)) } else { None };
+            if main_button(ui, ctext::menu_incr_title(), incr_count_text.as_deref(), ctext::menu_incr_sub(), incr_enabled, &incr_reason) {
+                pick = Some(EntryPick::Scan(TagScanMode::Incremental));
             }
             ui.add_space(14.0);
 
@@ -120,7 +142,7 @@ impl NekoviewApp {
         if let Some(p) = pick {
             self.tag_entry_menu_open = false;
             match p {
-                EntryPick::Scan => self.request_tag_scan(),
+                EntryPick::Scan(mode) => self.request_tag_scan(mode),
                 EntryPick::Learn => self.open_tag_learn_window(),
                 EntryPick::Rules => self.tag_rules_open = true,
                 EntryPick::Edit => self.open_tag_manager_overlay(),
@@ -140,7 +162,7 @@ const CARD_H: f32 = 188.0;
 const AMBER: egui::Color32 = egui::Color32::from_rgb(230, 160, 40);
 
 enum EntryPick {
-    Scan,
+    Scan(TagScanMode),
     Learn,
     Rules,
     Edit,
@@ -163,7 +185,8 @@ fn close_button(ui: &mut egui::Ui) -> egui::Response {
 }
 
 /// 主導線の大きな長方形。押せるときは塗りつぶし、押せないときは薄い塗りと枠だけにして、理由をホバーで出す。押されたら true。
-fn main_button(ui: &mut egui::Ui, enabled: bool, reason: &str) -> bool {
+/// `count` は大見出しの直後に、少し小さく出す対象件数。
+fn main_button(ui: &mut egui::Ui, title: &str, count: Option<&str>, sub_text: &str, enabled: bool, reason: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(MENU_W, MAIN_H), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let vis = ui.visuals();
     let (fill, fg, sub_fg, stroke) = if enabled {
@@ -176,8 +199,11 @@ fn main_button(ui: &mut egui::Ui, enabled: bool, reason: &str) -> bool {
     let painter = ui.painter();
     painter.rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
     let left = rect.left() + 24.0;
-    painter.text(egui::pos2(left, rect.center().y - 14.0), egui::Align2::LEFT_CENTER, ctext::menu_main_title(), egui::FontId::proportional(30.0), fg);
-    let sub = if enabled { ctext::menu_main_sub() } else { ctext::menu_main_sub_disabled() };
+    let title_rect = painter.text(egui::pos2(left, rect.center().y - 14.0), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(30.0), fg);
+    if let Some(count) = count {
+        painter.text(egui::pos2(title_rect.right() + 14.0, title_rect.center().y + 3.0), egui::Align2::LEFT_CENTER, count, egui::FontId::proportional(20.0), sub_fg);
+    }
+    let sub = if enabled { sub_text } else { ctext::menu_main_sub_disabled() };
     painter.text(egui::pos2(left, rect.center().y + 20.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(15.0), sub_fg);
     painter.text(egui::pos2(rect.right() - 22.0, rect.center().y), egui::Align2::RIGHT_CENTER, "▶", egui::FontId::proportional(28.0), sub_fg);
     if !enabled {

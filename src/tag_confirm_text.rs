@@ -568,13 +568,40 @@ pub(crate) fn menu_excluded_hover(raw: usize, invalid: usize) -> String {
     })
 }
 pub(crate) fn menu_main_title() -> &'static str {
-    i18n::tr("自動タグ抽出", "Auto tag extraction", "自动提取标签")
+    i18n::tr("全ファイル走査", "Full scan", "全部文件扫描")
 }
 pub(crate) fn menu_main_sub() -> &'static str {
     i18n::tr(
-        "このフォルダのファイル名から、タグを抽出して付与する",
-        "Extract tags from the file names in this folder and apply them",
-        "从此文件夹的文件名中提取标签并添加",
+        "タグ抽出の処理済み・未処理に関わらず全ファイルをタグ抽出の対象として実行",
+        "Run tag extraction on all files, whether or not they have been processed before",
+        "无论是否已处理过，都将全部文件作为标签提取对象执行",
+    )
+}
+/// 主導線2つ目の大見出し。
+pub(crate) fn menu_incr_title() -> &'static str {
+    i18n::tr("インクリメンタル走査", "Incremental scan", "增量扫描")
+}
+/// 大見出しの直後に出す、対象の件数。
+pub(crate) fn menu_incr_count(n: usize) -> String {
+    i18n::render(|l| match l {
+        Lang::Japanese => format!("{n}件"),
+        Lang::English => format!("{n} file(s)"),
+        Lang::Chinese => format!("{n}个"),
+    })
+}
+pub(crate) fn menu_incr_sub() -> &'static str {
+    i18n::tr(
+        "タグ抽出未処理分だけをタグ抽出対象ファイルとして実行",
+        "Run tag extraction only on files not yet processed",
+        "仅将尚未提取标签的文件作为提取对象执行",
+    )
+}
+/// インクリメンタル走査が0件で押せないときの、ホバーの理由。
+pub(crate) fn menu_incr_none_hint() -> &'static str {
+    i18n::tr(
+        "タグ抽出が未処理のファイルはありません（新しく増えた・変更されたファイルが出ると押せます）",
+        "No unprocessed files (it becomes available when files are added or changed)",
+        "没有尚未处理的文件（出现新增或有变更的文件时可使用）",
     )
 }
 pub(crate) fn menu_main_sub_disabled() -> &'static str {
@@ -2047,6 +2074,9 @@ mod i18n_coverage {
         ("menu_close_hint", menu_close_hint),
         ("menu_main_title", menu_main_title),
         ("menu_main_sub", menu_main_sub),
+        ("menu_incr_title", menu_incr_title),
+        ("menu_incr_sub", menu_incr_sub),
+        ("menu_incr_none_hint", menu_incr_none_hint),
         ("menu_main_sub_disabled", menu_main_sub_disabled),
         ("menu_group_label", menu_group_label),
         ("menu_learn_title", menu_learn_title),

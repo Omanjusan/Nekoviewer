@@ -1183,6 +1183,12 @@ pub struct NekoviewApp {
     open_trace: Option<open_progress::OpenTrace>,
     /// 「現フォルダ内タグ情報取得」の走査中のジョブ。
     tag_scan_job: Option<tag_scan::TagScanJob>,
+    /// 次に始める走査のモード（入口メニュー・学習の案内を経由しても、押したボタンのモードを保つ）。
+    tag_scan_mode_pending: tag_scan::TagScanMode,
+    /// 走査中・直近の結果の、走査モード。
+    tag_scan_mode: tag_scan::TagScanMode,
+    /// 入口メニューに出す、インクリメンタル走査の対象件数（メニューを開いたとき取り直す）。
+    tag_incr_count: Option<usize>,
     /// 直近の走査結果（メモリのみ。候補生成・確認ウィンドウ・適用が読む）。
     tag_scan_result: Option<tag_scan::TagScanResult>,
     /// 開いているタグ候補の確認ウィンドウ（2枚）。
@@ -1943,6 +1949,9 @@ impl NekoviewApp {
             pending_open: None,
             open_trace: None,
             tag_scan_job: None,
+            tag_scan_mode_pending: tag_scan::TagScanMode::Full,
+            tag_scan_mode: tag_scan::TagScanMode::Full,
+            tag_incr_count: None,
             tag_scan_result: None,
             tag_confirm: None,
             tag_apply_job: None,
