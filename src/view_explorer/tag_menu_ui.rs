@@ -6,7 +6,7 @@
 use crate::i18n;
 use crate::tag_confirm_text as ctext;
 
-use super::tag_scan::TagScanMode;
+use super::tag_scan::{IncrFirstChoice, TagScanMode};
 use super::NekoviewApp;
 
 impl NekoviewApp {
@@ -142,13 +142,86 @@ impl NekoviewApp {
         if let Some(p) = pick {
             self.tag_entry_menu_open = false;
             match p {
-                EntryPick::Scan(mode) => self.request_tag_scan(mode),
+                EntryPick::Scan(mode) => {
+                    self.tag_scan_assumed_pending.clear();
+                    if mode == TagScanMode::Incremental && self.tag_scan_stamps_empty() {
+                        // 処理済みの記録が無いフォルダの初回だけ、どう扱うかを聞く（推奨は「タグ付きを処理済み」）。
+                        self.tag_incr_first = Some(IncrFirstChoice::SkipTagged);
+                    } else {
+                        self.request_tag_scan(mode);
+                    }
+                }
                 EntryPick::Learn => self.open_tag_learn_window(),
                 EntryPick::Rules => self.tag_rules_open = true,
                 EntryPick::Edit => self.open_tag_manager_overlay(),
             }
         } else if close || modal.should_close() {
             self.tag_entry_menu_open = false;
+        }
+    }
+}
+
+impl NekoviewApp {
+    /// このフォルダに、タグ抽出の処理済みスタンプが1件も無いか（DBが無ければ無い）。
+    fn tag_scan_stamps_empty(&self) -> bool {
+        self.cache_db.as_ref().is_none_or(|db| crate::neko_dir::read_tag_scan_stamps(db).is_empty())
+    }
+
+    /// 「処理済みとして扱う」ファイル: 対象のうち、すでにタグが付いているもの（名前, mtime, size）。
+    fn tag_scan_tagged_rows(&self) -> Vec<(String, i64, u64)> {
+        let Some(db) = self.spread_db.as_ref() else { return Vec::new() };
+        self.tag_scan_targets()
+            .iter()
+            .filter_map(|p| {
+                let name = p.file_name()?.to_str()?;
+                if crate::spread_state::read_archive_tags(db, &self.current_dir, name).is_empty() {
+                    return None;
+                }
+                Some((name.to_owned(), crate::neko_dir::file_mtime(p), crate::neko_dir::file_size(p)))
+            })
+            .collect()
+    }
+
+    /// インクリメンタル走査の初回ダイアログ（処理済みの記録が無いフォルダで、最初に押したときだけ）。
+    pub(super) fn draw_tag_incr_first_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut choice) = self.tag_incr_first else { return };
+        let (mut run, mut cancel) = (false, false);
+        let modal = self.explorer_modal(ctx, "tag_incr_first").show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.heading(ctext::incr_first_title());
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(ctext::incr_first_lead()).weak());
+            ui.add_space(10.0);
+            for (value, label, desc, recommended) in [
+                (IncrFirstChoice::SkipTagged, ctext::incr_first_b_label(), ctext::incr_first_b_desc(), true),
+                (IncrFirstChoice::AllUnprocessed, ctext::incr_first_a_label(), ctext::incr_first_a_desc(), false),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut choice, value, egui::RichText::new(label).strong());
+                    if recommended {
+                        ui.label(egui::RichText::new(ctext::incr_first_recommended()).color(AMBER).size(13.0));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.add(egui::Label::new(egui::RichText::new(desc).weak().size(13.0)).wrap());
+                });
+                ui.add_space(8.0);
+            }
+            ui.add_space(4.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                run = ui.button(ctext::incr_first_run()).clicked();
+                cancel = ui.button(ctext::incr_first_cancel()).clicked();
+            });
+        });
+        if run {
+            self.tag_incr_first = None;
+            self.tag_scan_assumed_pending = if choice == IncrFirstChoice::SkipTagged { self.tag_scan_tagged_rows() } else { Vec::new() };
+            self.request_tag_scan(TagScanMode::Incremental);
+        } else if cancel || modal.should_close() {
+            self.tag_incr_first = None;
+        } else {
+            self.tag_incr_first = Some(choice);
         }
     }
 }

@@ -1185,6 +1185,12 @@ pub struct NekoviewApp {
     tag_scan_job: Option<tag_scan::TagScanJob>,
     /// 次に始める走査のモード（入口メニュー・学習の案内を経由しても、押したボタンのモードを保つ）。
     tag_scan_mode_pending: tag_scan::TagScanMode,
+    /// 初回ダイアログ（処理済みの記録が無いフォルダでインクリメンタル走査を押した）。Some の間は開いていて、中身は選択中の方。
+    tag_incr_first: Option<tag_scan::IncrFirstChoice>,
+    /// 次の走査で「処理済みとして扱う」ファイル（初回ダイアログの「タグ付きを処理済み」）。(名前, mtime, size)。走査の対象から外し、確定時にスタンプを書く（P4）。
+    tag_scan_assumed_pending: Vec<(String, i64, u64)>,
+    /// いまの走査で、処理済みとして扱ったファイル。
+    tag_scan_assumed: Vec<(String, i64, u64)>,
     /// 走査中・直近の結果の、走査モード。
     tag_scan_mode: tag_scan::TagScanMode,
     /// 入口メニューに出す、インクリメンタル走査の対象件数（メニューを開いたとき取り直す）。
@@ -1952,6 +1958,9 @@ impl NekoviewApp {
             tag_scan_mode_pending: tag_scan::TagScanMode::Full,
             tag_scan_mode: tag_scan::TagScanMode::Full,
             tag_incr_count: None,
+            tag_incr_first: None,
+            tag_scan_assumed_pending: Vec::new(),
+            tag_scan_assumed: Vec::new(),
             tag_scan_result: None,
             tag_confirm: None,
             tag_apply_job: None,

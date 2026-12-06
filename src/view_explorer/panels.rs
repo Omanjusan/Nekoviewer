@@ -320,6 +320,7 @@ impl NekoviewApp {
         self.draw_tag_learn(&ctx);
         self.draw_tag_rules_window(&ctx);
         self.draw_tag_entry_modal(&ctx);
+        self.draw_tag_incr_first_modal(&ctx);
         self.draw_tag_apply_overlay(&ctx);
         self.draw_tag_trial_dialog(&ctx);
         self.draw_tag_discard_overlay(&ctx);

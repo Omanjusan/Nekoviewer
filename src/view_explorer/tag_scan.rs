@@ -15,6 +15,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use redb::Database;
 
 use crate::i18n;
+use crate::tag_confirm_text as ctext;
 use crate::i18n::Lang;
 use crate::tag_candidates::{build_candidates_full, CandidateInput, CandidateSet, Role};
 use crate::tag_rules::TagRule;
@@ -226,6 +227,15 @@ pub(super) enum TagScanMode {
     Incremental,
 }
 
+/// 初回ダイアログの選択。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum IncrFirstChoice {
+    /// 全ファイルを未処理として走査する。
+    AllUnprocessed,
+    /// タグが付いているファイルを処理済みとして扱い、残りを走査する（推奨）。
+    SkipTagged,
+}
+
 /// `targets` のうち、タグ抽出が未処理のものだけを返す（順序は保つ）。`stat` は（mtime, size）を返す。
 /// スタンプが無い、または mtime・size が違うものが未処理。
 pub(super) fn pick_unprocessed(targets: &[PathBuf], stamps: &std::collections::HashMap<String, (i64, u64)>, stat: impl Fn(&Path) -> (i64, u64)) -> Vec<PathBuf> {
@@ -340,10 +350,29 @@ impl NekoviewApp {
             TagScanMode::Full => self.tag_scan_targets(),
             TagScanMode::Incremental => self.tag_incremental_targets(),
         };
+        // 初回ダイアログで「処理済みとして扱う」を選んだファイルは、対象から外す（インクリメンタルのときだけ）。
+        let assumed = std::mem::take(&mut self.tag_scan_assumed_pending);
+        let (targets, assumed) = match mode {
+            TagScanMode::Full => (targets, Vec::new()),
+            TagScanMode::Incremental => {
+                let names: std::collections::HashSet<&str> = assumed.iter().map(|(n, _, _)| n.as_str()).collect();
+                let rest: Vec<PathBuf> = targets.into_iter().filter(|p| !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| names.contains(n))).collect();
+                (rest, assumed)
+            }
+        };
         if targets.is_empty() {
+            // 走査するファイルが残らない（全部がタグ付き）。確定を待たず、処理済みの記録だけ書く。
+            if !assumed.is_empty() {
+                if let Some(db) = self.cache_db.as_ref() {
+                    crate::neko_dir::write_tag_scan_stamps(db, &assumed);
+                }
+                self.tag_incr_count = None;
+                self.set_toast(ctext::incr_first_all_tagged_toast(assumed.len()));
+            }
             return;
         }
         self.tag_scan_mode = mode;
+        self.tag_scan_assumed = assumed;
         self.tag_scan_result = None;
         self.tag_scan_job = Some(TagScanJob::spawn(
             self.current_dir.clone(),
