@@ -87,6 +87,11 @@ pub const ARCHIVE_META_TABLE: TableDefinition<&str, (i64, u64, u32, u8)> =
 /// `ARCHIVE_META_TABLE` の値の型は変えられない（既存DBが開けなくなる）ので、別の表にしてある。
 pub const ARCHIVE_RATING_TABLE: TableDefinition<&str, (i64, u64, u32)> = TableDefinition::new("archive_rating_v1");
 
+/// タグ自動抽出の「処理済み」スタンプ表（インクリメンタル走査用）: キー=ファイル名, バリュー=(mtime_secs, size_bytes)。
+/// 試用の確定時（と、確定を経ない0件の走査の完了時）にだけ書く。行が無いか、mtime・sizeが現物と違うファイルは未処理。
+/// 不採用にした候補のファイルも処理済み（再び出したいときは全ファイル走査）。消す操作は設けない。
+pub const TAG_SCANNED_TABLE: TableDefinition<&str, (i64, u64)> = TableDefinition::new("tag_scanned_v1");
+
 /// 逆引き用テーブル: キー="source_dir"固定, バリュー=このDBに対応する実ディレクトリの絶対パス文字列。
 /// neko_dir_for() が一方向ハッシュのため、DBファイル単体からPWDを算出するにはこれが要る。
 const SOURCE_DIR_TABLE: TableDefinition<&str, &str> = TableDefinition::new("source_dir");
@@ -156,6 +161,7 @@ pub fn open_cache_db(neko_dir: &Path, source_dir: &Path) -> Option<Arc<Mutex<Dat
         tx.open_table(FILES_TABLE).ok()?;
         tx.open_table(ARCHIVE_META_TABLE).ok()?;
         tx.open_table(ARCHIVE_RATING_TABLE).ok()?;
+        tx.open_table(TAG_SCANNED_TABLE).ok()?;
         {
             let mut source_dir_table = tx.open_table(SOURCE_DIR_TABLE).ok()?;
             let abs = source_dir.to_string_lossy();
@@ -1841,6 +1847,37 @@ pub fn read_all_archive_meta(db: &Arc<Mutex<Database>>) -> HashMap<String, Archi
     out
 }
 
+/// タグ抽出の処理済みスタンプを書く（`(ファイル名, mtime, size)`。同じ名前は上書き）。1トランザクション。
+pub fn write_tag_scan_stamps(db: &Arc<Mutex<Database>>, rows: &[(String, i64, u64)]) {
+    if rows.is_empty() { return; }
+    let Ok(db) = db.lock() else { return };
+    let Ok(tx) = db.begin_write() else { return };
+    if let Ok(mut table) = tx.open_table(TAG_SCANNED_TABLE) {
+        for (name, mtime, size) in rows {
+            let _ = table.insert(name.as_str(), (*mtime, *size));
+        }
+    }
+    let _ = tx.commit();
+}
+
+/// タグ抽出の処理済みスタンプを全て読む（キー=ファイル名、値=(mtime, size)）。DBが開けない・表が無ければ空。
+pub fn read_tag_scan_stamps(db: &Arc<Mutex<Database>>) -> HashMap<String, (i64, u64)> {
+    let mut out = HashMap::new();
+    let Ok(db) = db.lock() else { return out };
+    let Ok(tx) = db.begin_read() else { return out };
+    let Ok(table) = tx.open_table(TAG_SCANNED_TABLE) else { return out };
+    let Ok(iter) = table.iter() else { return out };
+    for item in iter.flatten() {
+        out.insert(item.0.value().to_owned(), item.1.value());
+    }
+    out
+}
+
+/// タグ抽出が未処理か。スタンプが無い、または mtime・size が現物と違えば未処理（変更されたファイルは戻る）。
+pub fn is_tag_scan_unprocessed(stamps: &HashMap<String, (i64, u64)>, filename: &str, mtime: i64, size: u64) -> bool {
+    stamps.get(filename) != Some(&(mtime, size))
+}
+
 /// ファイルのmtimeをi64（Unix秒）で返す。取得失敗時は0。
 pub fn file_mtime(path: &Path) -> i64 {
     std::fs::metadata(path)
@@ -2054,6 +2091,29 @@ mod archive_meta_tests {
         assert_eq!(SourceRating::from_read(None), SourceRating::Unknown);
         assert_eq!(SourceRating::Value(482).sort_value(), 482);
         assert_eq!((SourceRating::None.sort_value(), SourceRating::Unknown.sort_value()), (0, 0));
+    }
+
+    #[test]
+    fn tag_scan_stamps_round_trip_and_detect_unprocessed() {
+        let (dir, db) = temp_db("tag_stamp");
+        // 新しいDB（スタンプ無し）は空。全ファイルが未処理。
+        assert!(read_tag_scan_stamps(&db).is_empty());
+        write_tag_scan_stamps(&db, &[]);
+        assert!(read_tag_scan_stamps(&db).is_empty(), "空の書き込みは何もしない");
+        write_tag_scan_stamps(&db, &[("a.zip".into(), 100, 2000), ("b.zip".into(), 200, 3000)]);
+        let stamps = read_tag_scan_stamps(&db);
+        assert_eq!(stamps.len(), 2);
+        assert!(!is_tag_scan_unprocessed(&stamps, "a.zip", 100, 2000));
+        assert!(is_tag_scan_unprocessed(&stamps, "a.zip", 101, 2000), "mtimeが違えば未処理");
+        assert!(is_tag_scan_unprocessed(&stamps, "a.zip", 100, 2001), "sizeが違えば未処理");
+        assert!(is_tag_scan_unprocessed(&stamps, "c.zip", 100, 2000), "スタンプ無しは未処理");
+        // 同じ名前は上書き（変更されたファイルを処理し直したあと）。
+        write_tag_scan_stamps(&db, &[("a.zip".into(), 101, 2000)]);
+        let stamps = read_tag_scan_stamps(&db);
+        assert_eq!(stamps.len(), 2);
+        assert!(!is_tag_scan_unprocessed(&stamps, "a.zip", 101, 2000));
+        assert!(is_tag_scan_unprocessed(&stamps, "a.zip", 100, 2000));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
