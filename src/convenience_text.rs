@@ -40,17 +40,17 @@ pub(crate) fn close_hover() -> &'static str {
 
 /// 説明文（[ja, en, zh]）。
 pub(crate) const DESC_FOLDER_BOOK: [&str; 3] = [
-    "単体画像とサブフォルダだけのフォルダへ移動すると、そのままビューアーが開き、1冊のアーカイブとして閲覧できる。画像アーカイブファイルが1つでも混在しているフォルダでは機能しない。また、しおりやソートなど、実アーカイブファイルへの保存機能は使えない。",
+    "単体画像とサブフォルダだけのフォルダへ移動すると、そのままビューアーが開き、1冊のアーカイブとして閲覧できます。画像アーカイブファイルが1つでも混在しているフォルダでは機能しません。また、しおりやソートなど、実アーカイブファイルへの保存機能は使えません。",
     "Moving into a folder that contains only standalone images and subfolders opens the viewer right away, so you can read it as a single archive. It does not work in a folder that also contains even one image archive file. Saving features such as bookmarks and sort order, which write to a real archive file, are not available.",
     "进入仅包含独立图片和子文件夹的文件夹时，会直接打开查看器，作为一本压缩包阅读。只要文件夹中混有哪怕一个图片压缩包文件，此功能就不会生效。另外，书签、排序等需要写入真实压缩包文件的保存功能无法使用。",
 ];
 pub(crate) const DESC_SCORING: [&str; 3] = [
-    "アーカイブ末尾ページの評価オーバーレイと、ビューアーメニュー上の採点UIを出す。OFFにしてもエクスプローラー上の採点済み星マークまでは消さない。",
+    "アーカイブ末尾ページの評価オーバーレイと、ビューアーメニュー上の採点UIを出します。OFFにしてもエクスプローラー上の採点済み星マークまでは消しません。",
     "Shows the rating overlay on the last page of an archive and the scoring controls on the viewer menu. Turning it OFF does not remove the star marks of already-scored files in the explorer.",
     "显示压缩包末页的评分浮层，以及查看器菜单上的评分控件。关闭后，资源管理器中已评分文件的星标不会消失。",
 ];
 pub(crate) const DESC_TOOLBOX: [&str; 3] = [
-    "ビューアー内のツールパレット（マス配置のツールボックス）を出す。登録ボタンを設定した上でさらにキーアサイン設定も可能。",
+    "ビューアー内のツールパレット（マス配置のツールボックス）を出します。登録ボタンを設定した上でさらにキーアサイン設定も可能です。",
     "Shows the tool palette (the grid-layout toolbox) in the viewer. After you register buttons, you can also assign keyboard keys to them.",
     "显示查看器内的工具面板（格子布局的工具箱）。设置好登记的按钮后，还可以进一步设置键位分配。",
 ];
