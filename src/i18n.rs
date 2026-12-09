@@ -4747,7 +4747,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn window_pos_overwrite_body(self, key: &str) -> String {
         match self {
-            Lang::Japanese => format!("{key} の記録済みの位置・サイズを、現在のビューアーの位置・サイズで上書きする？"),
+            Lang::Japanese => format!("{key} の記録済みの位置・サイズを、現在のビューアーの位置・サイズで上書きしますか？"),
             Lang::English  => format!("Overwrite the saved position/size of {key} with the viewer's current position/size?"),
             Lang::Chinese  => format!("用查看器当前的位置与大小覆盖 {key} 已记录的内容？"),
         }
@@ -5048,7 +5048,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn tag_gen_recovery_row_hover(self) -> &'static str {
         match self {
-            Lang::Japanese => "主にデバッグ用。タグマスターとデータベース全体を戻します（次回起動時に反映）",
+            Lang::Japanese => "主にデバッグ用です。タグマスターとデータベース全体を戻します（次回起動時に反映）",
             Lang::English  => "Mainly for debugging. Restores the tag master and the whole database (applied at the next launch)",
             Lang::Chinese  => "主要用于调试。恢复标签主表和整个数据库（下次启动时生效）",
         }
@@ -5271,7 +5271,7 @@ For files without metadata, setting the main category etc. by hand and training 
     pub fn tag_learn_use_checkbox(self) -> &'static str { self.learn_pick("学習結果を使う（OFFなら従来のルールだけで判定）", "Use learned results (when off, only the conventional rules decide)", "使用学习结果（关闭时仅用原有规则判定）") }
     pub fn tag_learn_estimate_none(self) -> &'static str { self.learn_pick("目安の一致率: 学習データが10件以上になると表示します", "Estimated match rate: shown once there are 10 or more learning items", "参考匹配率：学习数据达到10条以上后显示") }
     pub fn tag_learn_estimate(self, percent: u32) -> String {
-        let ja = format!("目安の一致率 約{percent}%（学習データ内の5分割検証。件数が少ないと揺れが大きい）");
+        let ja = format!("目安の一致率 約{percent}%（学習データ内の5分割検証。件数が少ないと揺れが大きくなります）");
         let local: Option<String> = match self { Lang::Japanese => None, Lang::English => Some(format!("Estimated match rate: about {percent}% (5-fold validation within the learning data; fluctuates a lot when there are few items)")), Lang::Chinese => Some(format!("参考匹配率 约{percent}%（学习数据内的5折验证。条数较少时波动较大）")) };
         local.unwrap_or(ja)
     }
@@ -5729,7 +5729,7 @@ For files without metadata, setting the main category etc. by hand and training 
     }
     pub fn tag_rules_effect_heading(self) -> &'static str {
         match self {
-            Lang::Japanese => "当てはまったら、種類ごとにどうする?",
+            Lang::Japanese => "当てはまったら、種類ごとにどうしますか？",
             Lang::English  => "When it matches, what to do for each kind?",
             Lang::Chinese  => "满足条件时，各类别如何处理？",
         }
@@ -6786,8 +6786,8 @@ For files without metadata, setting the main category etc. by hand and training 
                 title: "ビューアー復帰",
                 sections: &[(
                     "[ビューアー復帰]",
-                    "画面外に出てしまったビューアーを、いまいるモニターの中央へ戻す。\n\
-                     ビューアーが開いているときだけ押せる。",
+                    "画面外に出てしまったビューアーを、いまいるモニターの中央へ戻します。\n\
+                     ビューアーが開いているときだけ押せます。",
                 )],
             },
             Lang::English => HelpDoc {
@@ -7427,7 +7427,7 @@ For files without metadata, setting the main category etc. by hand and training 
     #[cfg(windows)]
     pub fn settings_windows_context_menu_desc(self) -> &'static str {
         match self {
-            Lang::Japanese => "対応するファイル（画像/アーカイブ）とフォルダの右クリックメニューに「Nekoviewerで開く」を追加する。",
+            Lang::Japanese => "対応するファイル（画像/アーカイブ）とフォルダの右クリックメニューに「Nekoviewerで開く」を追加します。",
             Lang::English  => "Adds \"Open with Nekoviewer\" to the right-click menu for supported files (images/archives) and folders.",
             Lang::Chinese  => "在支持的文件（图片/压缩包）和文件夹的右键菜单中添加“用Nekoviewer打开”。",
         }
@@ -7563,7 +7563,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_transition_duration_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "トランジションが完了するまでの時間(ms)。全種類共通。",
+            Lang::Japanese => "トランジションが完了するまでの時間(ms)です。全種類共通です。",
             Lang::English  => "Time (ms) for the transition to complete. Shared by all transition types.",
             Lang::Chinese  => "转场完成所需的时间(ms)。所有类型共用。",
         }
@@ -7579,7 +7579,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_slideshow_interval_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "自動でページ送りするまでの待機時間。",
+            Lang::Japanese => "自動でページ送りするまでの待機時間です。",
             Lang::English  => "Time to wait before automatically turning to the next page.",
             Lang::Chinese  => "自动翻页前的等待时间。",
         }
@@ -7595,7 +7595,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_slideshow_manual_behavior_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "スライドショー中にユーザーが手動でページを送った場合の扱い。",
+            Lang::Japanese => "スライドショー中にユーザーが手動でページを送った場合の扱いです。",
             Lang::English  => "What happens when the user manually turns a page during a slideshow.",
             Lang::Chinese  => "幻灯片放映中用户手动翻页时的处理方式。",
         }
@@ -7638,7 +7638,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_thumbbar_pos_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "ビューアー画面を軸とした表示位置。単一ファイル、または1ファイルのみ格納するアーカイブでは、この設定に関わらず表示しない。",
+            Lang::Japanese => "ビューアー画面を軸とした表示位置です。単一ファイル、または1ファイルのみ格納するアーカイブでは、この設定に関わらず表示しません。",
             Lang::English  => "Where the thumbnail bar sits relative to the viewer. Hidden regardless of this setting for a single file, or an archive that contains only one file.",
             Lang::Chinese  => "以查看器画面为基准的显示位置。对于单个文件，或仅包含1个文件的压缩包，无论此设置如何都不会显示。",
         }
@@ -7694,7 +7694,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_thumbbar_size_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "サムネイルバーに並ぶサムネイル1枚の長辺サイズ（px）。",
+            Lang::Japanese => "サムネイルバーに並ぶサムネイル1枚の長辺サイズ（px）です。",
             Lang::English  => "Long-edge size (px) of each thumbnail in the bar.",
             Lang::Chinese  => "缩略图栏中每个缩略图长边的尺寸（px）。",
         }
@@ -7710,7 +7710,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_thumbbar_idle_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "ページ操作が停滞してからサムネイルバーを消すまでの待機時間。0 = 常時表示。",
+            Lang::Japanese => "ページ操作が停滞してからサムネイルバーを消すまでの待機時間です。0 = 常時表示です。",
             Lang::English  => "How long to wait after page navigation stops before hiding the thumbnail bar. 0 = always shown.",
             Lang::Chinese  => "翻页操作停止后到隐藏缩略图栏为止的等待时间。0 = 始终显示。",
         }
@@ -7734,7 +7734,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_thumbbar_marker_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "サムネイルバー上で現在表示中のページ（見開きなら2枚とも）に重ねる半透明ボックスの色。",
+            Lang::Japanese => "サムネイルバー上で現在表示中のページ（見開きなら2枚とも）に重ねる半透明ボックスの色です。",
             Lang::English  => "Color of the translucent box overlaid on the currently viewed page(s) in the thumbnail bar (both pages when in spread mode).",
             Lang::Chinese  => "叠加在缩略图栏中当前显示页面（跨页时为两页）上的半透明方块颜色。",
         }
@@ -7758,7 +7758,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_near_unity_skip_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "ON（既定）にすると、表示サイズが元画像の85%以上のページは、CPUで縮小せず元の大きさのままGPUが縮める。1ページあたり6〜15ms速くなるが、縮小の画質が「画像フィルター」ではなくGPUの補間になる。基準解像度が「ウィンドウ追従」の通常表示のみに効き、原寸・虫眼鏡・サムネイルには影響しない。",
+            Lang::Japanese => "ON（既定）にすると、表示サイズが元画像の85%以上のページは、CPUで縮小せず元の大きさのままGPUが縮めます。1ページあたり6〜15ms速くなるが、縮小の画質が「画像フィルター」ではなくGPUの補間になります。基準解像度が「ウィンドウ追従」の通常表示のみに効き、原寸・虫眼鏡・サムネイルには影響しません。",
             Lang::English  => "When on (default), pages whose display size is 85% or more of the source are not downscaled on the CPU; the GPU shrinks them instead. This saves 6-15 ms per page, but the downscale quality comes from GPU interpolation rather than the image filter. Applies only to normal display with the base resolution set to \"Follow window size\"; actual size, magnifier and thumbnails are unaffected.",
             Lang::Chinese  => "开启（默认）后，显示尺寸达到原图85%以上的页面不再由CPU缩小，而是保持原尺寸由GPU缩小。每页可加速6-15毫秒，但缩小画质将由GPU插值而非“图像滤镜”决定。仅对基准分辨率为“跟随窗口”的普通显示有效，不影响原尺寸、放大镜和缩略图。",
         }
@@ -7766,7 +7766,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_exif_orientation_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "OFFにすると、画像に埋め込まれたExif Orientationタグ（誤って付与されている場合を含む）を無視して表示する。ビューアーのみに効き、サムネイルには影響しない。",
+            Lang::Japanese => "OFFにすると、画像に埋め込まれたExif Orientationタグ（誤って付与されている場合を含む）を無視して表示します。ビューアーのみに効き、サムネイルには影響しません。",
             Lang::English  => "When off, the Exif Orientation tag embedded in images (including incorrectly-tagged ones) is ignored when displaying. Affects the viewer only, not thumbnails.",
             Lang::Chinese  => "关闭后，显示时将忽略图像内嵌的Exif Orientation标签（包括错误标签）。仅影响查看器，不影响缩略图。",
         }
@@ -7808,7 +7808,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_base_resolution_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "「ウィンドウ追従」は、ビューアー窓のリサイズやズーム切替に合わせて表示解像度で再デコードする。「原寸」は縦横比を保ったまま、下の「原寸時に許容する最大長辺幅」に収まる解像度で保持する（無制限ではない）。",
+            Lang::Japanese => "「ウィンドウ追従」は、ビューアー窓のリサイズやズーム切替に合わせて表示解像度で再デコードします。「原寸」は縦横比を保ったまま、下の「原寸時に許容する最大長辺幅」に収まる解像度で保持します（無制限ではありません）。",
             Lang::English  => "\"Follow window size\" re-decodes images to match the viewer window's size on resize/zoom changes. \"Original size\" keeps the file's resolution (aspect ratio preserved) up to the \"Max long edge for original size\" limit below — not truly unlimited.",
             Lang::Chinese  => "「跟随窗口」会在调整查看器窗口大小或切换缩放时,按显示分辨率重新解码。「原始尺寸」在保持宽高比的前提下，保留不超过下方「原始尺寸下允许的最大长边」的分辨率（并非无限制）。",
         }
@@ -7824,7 +7824,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_debounce_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "「ウィンドウ追従」時、リサイズ操作が止まってから再デコードを発火するまでの待ち時間。短いほど追従が速いが、リサイズ中の再デコード回数が増える。",
+            Lang::Japanese => "「ウィンドウ追従」時、リサイズ操作が止まってから再デコードを発火するまでの待ち時間です。短いほど追従が速いが、リサイズ中の再デコード回数が増えます。",
             Lang::English  => "When following window size, the delay after resizing stops before a redecode fires. Shorter values react faster but redecode more often while resizing.",
             Lang::Chinese  => "在「跟随窗口」模式下，从停止调整大小到触发重新解码之间的等待时间。数值越短响应越快，但调整过程中重新解码的次数也会增加。",
         }
@@ -7848,7 +7848,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_cache_manual_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "このアプリが使ってよいキャッシュ合計（ページキャッシュ+ファイルキャッシュ）の上限。チェックを外すとシステムRAMの30%を自動で使う。内訳はページ70%・ファイル30%に自動配分される。",
+            Lang::Japanese => "このアプリが使ってよいキャッシュ合計（ページキャッシュ+ファイルキャッシュ）の上限です。チェックを外すとシステムRAMの30%を自動で使います。内訳はページ70%・ファイル30%に自動配分されます。",
             Lang::English  => "The total cache limit (page cache + file cache) this app may use. Unchecked = automatically uses 30% of system RAM. Split 70% page / 30% file internally.",
             Lang::Chinese  => "本应用可使用的缓存总量上限（页面缓存+文件缓存）。取消勾选则自动使用系统RAM的30%。内部按页面70%／文件30%自动分配。",
         }
@@ -7872,7 +7872,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_max_decode_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "「原寸」モードの実体はこの値。画像の長辺がここで指定した px を超える場合、縦横比を保ったまま長辺がこの値に収まるよう縮小する（短辺は比率に応じて自動的に決まる）。メモリ使用量の暴走を防ぐための上限で、通常は変更不要。",
+            Lang::Japanese => "「原寸」モードの実体はこの値です。画像の長辺がここで指定した px を超える場合、縦横比を保ったまま長辺がこの値に収まるよう縮小します（短辺は比率に応じて自動的に決まります）。メモリ使用量の暴走を防ぐための上限で、通常は変更不要です。",
             Lang::English  => "This value defines what \"Original size\" mode actually means: if an image's long edge exceeds this many px, it's downscaled so the long edge fits this value, aspect ratio preserved (the short edge follows proportionally). Prevents runaway memory use; usually no need to change.",
             Lang::Chinese  => "「原始尺寸」模式的实际含义就是这个值：当图像长边超过此处指定的px时，将保持宽高比缩小，使长边收敛到该值（短边按比例自动决定）。用于防止内存占用失控，通常无需更改。",
         }
@@ -7928,7 +7928,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_text_page_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "TXTは横書き・等幅の白地黒文字で画像化する。ページ分割は一覧取得時に本文を読む。変更は次に開くアーカイブから効く。",
+            Lang::Japanese => "TXTは横書き・等幅の白地黒文字で画像化します。ページ分割は一覧取得時に本文を読みます。変更は次に開くアーカイブから効きます。",
             Lang::English  => "TXT is rendered as horizontal monospace black-on-white text. Splitting reads the text when the list is built. Changes apply to archives opened afterwards.",
             Lang::Chinese  => "TXT 以横排等宽的白底黑字渲染。分页会在生成列表时读取正文。更改对之后打开的压缩包生效。",
         }
@@ -7944,7 +7944,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_thumb_size_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "グリッド表示と新規生成に使うサムネイル長辺サイズ（px）。",
+            Lang::Japanese => "グリッド表示と新規生成に使うサムネイル長辺サイズ（px）です。",
             Lang::English  => "Long-edge size (px) used for grid display and newly generated thumbnails.",
             Lang::Chinese  => "用于网格显示和新生成缩略图的长边尺寸（px）。",
         }
@@ -8000,7 +8000,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_ring_bounds_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "GIF/APNG/AVIF/WebPアニメーションを逐次デコードする際、メモリに保持しておくフレーム数の範囲。多いほど滑らかだがメモリを消費する。",
+            Lang::Japanese => "GIF/APNG/AVIF/WebPアニメーションを逐次デコードする際、メモリに保持しておくフレーム数の範囲です。多いほど滑らかだがメモリを消費します。",
             Lang::English  => "The range of frames kept in memory while sequentially decoding GIF/APNG/AVIF/WebP animations. More frames play smoother but use more memory.",
             Lang::Chinese  => "逐帧解码GIF/APNG/AVIF/WebP动画时，保留在内存中的帧数范围。数值越大播放越流畅，但内存占用也越高。",
         }
@@ -8016,7 +8016,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_anim_frame_hard_limit_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "同一アニメ内で解像度が異常に大きいフレームに遭遇した際、そのフレームだけ縮小して再生を継続する。一般的な解像度（4K級まで）は約34MBに収まるため、通常は既定のままで問題ない。",
+            Lang::Japanese => "同一アニメ内で解像度が異常に大きいフレームに遭遇した際、そのフレームだけ縮小して再生を継続します。一般的な解像度（4K級まで）は約34MBに収まるため、通常は既定のままで問題ません。",
             Lang::English  => "If a frame in an animation has an unusually large resolution, only that frame is downscaled to keep playback going. Typical resolutions (up to 4K) fit within ~34MB, so the default is usually fine.",
             Lang::Chinese  => "当同一动画中出现分辨率异常大的帧时，仅缩小该帧以继续播放。常见分辨率（最高4K）约占34MB，通常保持默认值即可。",
         }
@@ -8136,7 +8136,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_translate_experimental_note(self) -> &'static str {
         match self {
-            Lang::Japanese => "実験的機能: ローカルAI(Ollama/OpenWebUI等のOpenAI互換API)を利用したOCRテキスト抽出。クラウドAPIは未対応。",
+            Lang::Japanese => "実験的機能: ローカルAI(Ollama/OpenWebUI等のOpenAI互換API)を利用したOCRテキスト抽出です。クラウドAPIは未対応です。",
             Lang::English  => "Experimental: OCR text extraction via a local AI (Ollama/OpenWebUI-style OpenAI-compatible API). Cloud APIs are not supported.",
             Lang::Chinese  => "实验性功能：通过本地AI(Ollama/OpenWebUI等OpenAI兼容API)进行OCR文本提取。暂不支持云端API。",
         }
@@ -8442,7 +8442,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_image_filter_color_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "同時に有効化できるのは1つのみ。ビューアーの静止画表示にのみ効き、アニメーション再生やサムネイルには影響しない。",
+            Lang::Japanese => "同時に有効化できるのは1つのみです。ビューアーの静止画表示にのみ効き、アニメーション再生やサムネイルには影響しません。",
             Lang::English  => "Only one can be active at a time. Affects the viewer's still-image display only — not animation playback or thumbnails.",
             Lang::Chinese  => "同一时间只能启用一种。仅影响查看器的静止图像显示，不影响动画播放或缩略图。",
         }
@@ -8490,7 +8490,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_image_filter_blc_temp_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "プリセットボタンとスライダーは同じ値を書き換える。最後に操作した方が有効値になる。",
+            Lang::Japanese => "プリセットボタンとスライダーは同じ値を書き換えます。最後に操作した方が有効値になります。",
             Lang::English  => "Preset buttons and the slider write the same value — whichever you touch last takes effect.",
             Lang::Chinese  => "预设按钮与滑块共用同一个值，以最后操作的为准。",
         }
@@ -8506,7 +8506,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_image_filter_tone_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "色系統フィルターとは独立して、常に重ねがけできる。",
+            Lang::Japanese => "色系統フィルターとは独立して、常に重ねがけできます。",
             Lang::English  => "These stack independently of the color filter above and can always be combined.",
             Lang::Chinese  => "与上方色彩滤镜相互独立，随时可叠加使用。",
         }
@@ -8546,7 +8546,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn settings_image_filter_order_explain(self) -> &'static str {
         match self {
-            Lang::Japanese => "カードをドラッグして並べ替える。上から順に適用される。",
+            Lang::Japanese => "カードをドラッグして並べ替えます。上から順に適用されます。",
             Lang::English  => "Drag the cards to reorder. Applied from top to bottom.",
             Lang::Chinese  => "拖动卡片调整顺序，按从上到下的顺序应用。",
         }
@@ -8735,7 +8735,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn toolbar_fit_mode_tip(self) -> &'static str {
         match self {
-            Lang::Japanese => "フィットの基準を切り替え（全体 → 幅 → 高さ）\n幅/高さのときは、はみ出す側をドラッグでスクロール。書庫を切り替えると全体に戻る",
+            Lang::Japanese => "フィットの基準を切り替え（全体 → 幅 → 高さ）\n幅/高さのときは、はみ出す側をドラッグでスクロールです。書庫を切り替えると全体に戻る",
             Lang::English  => "Cycle the fit basis (all → width → height)\nIn width/height, drag to scroll the overflowing side. Resets to all when the archive changes",
             Lang::Chinese  => "切换适应基准（全部 → 宽度 → 高度）\n宽度/高度时，拖动以滚动溢出的一侧。切换压缩包时恢复为全部",
         }
@@ -8760,7 +8760,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn toolbar_wheel_mode_tip(self, enabled: bool) -> &'static str {
         match (self, enabled) {
-            (Lang::Japanese, true) => "ホイールの動作を切り替え（拡大 ⇔ スクロール）\nスクロール中も拡大はShift+ホイール。端に着いてもページは送られない",
+            (Lang::Japanese, true) => "ホイールの動作を切り替え（拡大 ⇔ スクロール）\nスクロール中も拡大はShift+ホイールです。端に着いてもページは送られない",
             (Lang::English,  true) => "Switch the wheel action (zoom ⇔ scroll)\nWhile scrolling, Shift+wheel still zooms. The page does not turn at the edge",
             (Lang::Chinese,  true) => "切换滚轮动作（缩放 ⇔ 滚动）\n滚动时仍可用Shift+滚轮缩放。到达边缘不会翻页",
             (Lang::Japanese, false) => "ホイールの動作切り替え（幅/高さフィット中のみ使えます）",
@@ -9168,7 +9168,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn tool_palette_auto_hide_on_hint(self) -> &'static str {
         match self {
-            Lang::Japanese => "自動ハイドLOCK：ON（常時表示。クリックでOFFにするとポインタが外れて0.5秒後に自動的に隠れるようになる）",
+            Lang::Japanese => "自動ハイドLOCK：ON（常時表示。クリックでOFFにするとポインタが外れて0.5秒後に自動的に隠れるようになります）",
             Lang::English  => "Auto-hide LOCK: ON (always shown. Click to turn OFF so it auto-hides 0.5s after the pointer leaves)",
             Lang::Chinese  => "自动隐藏锁定：开启（始终显示。点击关闭后，指针移出0.5秒将自动隐藏）",
         }
@@ -9176,7 +9176,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn tool_palette_auto_hide_off_hint(self) -> &'static str {
         match self {
-            Lang::Japanese => "自動ハイドLOCK：OFF（ポインタが外れて0.5秒後に自動的に隠れる。クリックでONにすると常時表示に戻る）",
+            Lang::Japanese => "自動ハイドLOCK：OFF（ポインタが外れて0.5秒後に自動的に隠れます。クリックでONにすると常時表示に戻ります）",
             Lang::English  => "Auto-hide LOCK: OFF (auto-hides 0.5s after the pointer leaves. Click to turn ON to always show)",
             Lang::Chinese  => "自动隐藏锁定：关闭（指针移出0.5秒后自动隐藏。点击开启可始终显示）",
         }
@@ -9451,8 +9451,8 @@ impl Lang {
                 title: "ソート（第1）",
                 sections: &[(
                     "",
-                    "フォルダ内のアーカイブの並び順を、名前・日付・サイズから選ぶ。\n\
-                     [昇順]／[降順]で並びの向きを切り替える。選択中の項目は青で表示される。",
+                    "フォルダ内のアーカイブの並び順を、名前・日付・サイズから選びます。\n\
+                     [昇順]／[降順]で並びの向きを切り替えます。選択中の項目は青で表示されます。",
                 )],
             },
             Lang::English => HelpDoc {
@@ -9481,14 +9481,14 @@ impl Lang {
                 sections: &[
                     (
                         "",
-                        "スコア（評価）または訪問回数で並べ替える。ONの間はこちらが主軸になり、\n\
-                         第1ソート（名前・日付・サイズ）は同順位のときのサブ条件になる。\n\
-                         ONのとき赤く表示される。[昇順]／[降順]は第2ソートがONのときだけ使える。",
+                        "スコア（評価）または訪問回数で並べ替えます。ONの間はこちらが主軸になり、\n\
+                         第1ソート（名前・日付・サイズ）は同順位のときのサブ条件になります。\n\
+                         ONのとき赤く表示されます。[昇順]／[降順]は第2ソートがONのときだけ使えます。",
                     ),
                     (
                         "■ もう一度押すとOFF",
                         "押し下げ中（赤）のボタンをもう一度押すと第2ソートがOFFになり、\n\
-                         第1ソートだけの並びに戻る。",
+                         第1ソートだけの並びに戻ります。",
                     ),
                 ],
             },
@@ -9714,7 +9714,7 @@ impl Lang {
 
     pub fn band_transparency_tip(self) -> &'static str {
         match self {
-            Lang::Japanese => "帯の背景の透過度。押すたびに10%ずつ変わる（100%の次は0%）。従来方式・カスタム共通",
+            Lang::Japanese => "帯の背景の透過度です。押すたびに10%ずつ変わります（100%の次は0%）。従来方式・カスタム共通",
             Lang::English  => "Band background transparency. Changes by 10% per press (100% wraps to 0%). Applies to both modes",
             Lang::Chinese  => "信息带背景的透明度。每按一次变化10%（100%之后回到0%）。两种方式通用",
         }
@@ -9743,12 +9743,12 @@ impl Lang {
                 sections: &[
                     (
                         "[カード帯設定]",
-                        "サムネイル下部の帯の設定ダイアログを開く。\n\
+                        "サムネイル下部の帯の設定ダイアログを開きます。\n\
                          ・従来方式: 2つのボタンで、情報（OFF→名前→名前+日付→名前+日付+容量）と\n\
-                         　評価（OFF→★→回数→★+回数）を切り替える。\n\
-                         ・カスタム: 日付・タイトル・サイズ・評価・訪問回数などの要素を押した順に積んで書式を作る。\n\
-                         　各要素は左・中央・右に寄せられる。\n\
-                         見出しのボタンで、実際に使う方を選ぶ。透過度は両方に効く。",
+                         　評価（OFF→★→回数→★+回数）を切り替えます。\n\
+                         ・カスタム: 日付・タイトル・サイズ・評価・訪問回数などの要素を押した順に積んで書式を作ります。\n\
+                         　各要素は左・中央・右に寄せられます。\n\
+                         見出しのボタンで、実際に使う方を選びます。透過度は両方に効きます。",
                     ),
                 ],
             },
