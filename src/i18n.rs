@@ -1826,7 +1826,7 @@ impl Lang {
     /// 選択を依頼できず親フォルダだけ開いたときのトースト
     pub fn reveal_toast_folder_only(self, folders: usize) -> String {
         match self {
-            Lang::Japanese => format!("選択状態にできなかったため、親フォルダのみ展開（{folders}フォルダ）"),
+            Lang::Japanese => format!("選択状態にできなかったため、親フォルダのみ展開しました（{folders}フォルダ）"),
             Lang::English  => format!("Could not select the items; opened the parent folder only ({folders})"),
             Lang::Chinese  => format!("无法选中项目，仅打开了父文件夹（{folders}个）"),
         }
@@ -1834,7 +1834,7 @@ impl Lang {
 
     pub fn reveal_toast_failed(self, folders: usize) -> String {
         match self {
-            Lang::Japanese => format!("開けないフォルダがあった（{folders}フォルダ）"),
+            Lang::Japanese => format!("開けないフォルダがありました（{folders}フォルダ）"),
             Lang::English  => format!("Some folders could not be opened ({folders})"),
             Lang::Chinese  => format!("有文件夹无法打开（{folders}个）"),
         }
@@ -2309,7 +2309,7 @@ impl Lang {
     /// タグ検索タブ左ペイン上部の操作ヒント
     pub fn tag_search_left_hint(self) -> &'static str {
         match self {
-            Lang::Japanese => "タグをクリックで有効／無効。ORは有効タグのどれかを持つファイル、ANDは全てを持つファイルを探します。",
+            Lang::Japanese => "タグをクリックで有効／無効です。ORは有効タグのどれかを持つファイル、ANDは全てを持つファイルを探します。",
             Lang::English  => "Click a tag to enable or disable it. OR finds files with any enabled tag; AND finds files with every enabled tag.",
             Lang::Chinese  => "点击标签以启用或禁用。“或”查找具有任一已启用标签的文件，“且”查找同时具有所有已启用标签的文件。",
         }
@@ -3581,7 +3581,7 @@ impl Lang {
 
     pub fn search_new_text_hint(self) -> &'static str {
         match self {
-            Lang::Japanese => "スペース区切り。\"…\" で句",
+            Lang::Japanese => "スペース区切りです。\"…\" で句",
             Lang::English  => "Space-separated. \"...\" for phrases",
             Lang::Chinese  => "空格分隔。\"…\" 表示短语",
         }
@@ -3870,7 +3870,7 @@ impl Lang {
 
     pub fn key_search_menu_hover(self) -> &'static str {
         match self {
-            Lang::Japanese => "グループ・作者・キャラクターなど、決まった種類のタグ（とファイル名から判定した名前）で検索する。ユーザー独自のタグは対象外。",
+            Lang::Japanese => "グループ・作者・キャラクターなど、決まった種類のタグ（とファイル名から判定した名前）で検索します。ユーザー独自のタグは対象外です。",
             Lang::English  => "Search by fixed kinds of tags (group, author, character, ...) and names detected from the file name. User-defined tags are not included.",
             Lang::Chinese  => "按固定类别的标签（团体、作者、角色等）及从文件名判断出的名称搜索。不包括用户自定义标签。",
         }
@@ -3878,7 +3878,7 @@ impl Lang {
 
     pub fn key_search_disabled_multi(self) -> &'static str {
         match self {
-            Lang::Japanese => "複数選択中は使えない（1つだけ選んで右クリックする）",
+            Lang::Japanese => "複数選択中は使えません（1つだけ選んで右クリックしてください）",
             Lang::English  => "Not available with multiple selection (right-click a single file)",
             Lang::Chinese  => "多选时不可用（请只选一个文件后右键）",
         }
@@ -3886,7 +3886,7 @@ impl Lang {
 
     pub fn key_search_role_none(self, label: &str) -> String {
         match self {
-            Lang::Japanese => format!("「{label}」は見つからない（タグ未登録で、ファイル名からも判定できない）"),
+            Lang::Japanese => format!("「{label}」は見つかりません（タグ未登録で、ファイル名からも判定できません）"),
             Lang::English  => format!("No \"{label}\" found (not tagged, and not detected from the file name)"),
             Lang::Chinese  => format!("未找到“{label}”（未登记标签，也无法从文件名判断）"),
         }
@@ -3902,7 +3902,7 @@ impl Lang {
 
     pub fn key_status_precise_hover(self) -> &'static str {
         match self {
-            Lang::Japanese => "ComicInfo.xml または meta.json から取得したタグを使っている。",
+            Lang::Japanese => "ComicInfo.xml または meta.json から取得したタグを使っています。",
             Lang::English  => "Using tags obtained from ComicInfo.xml or meta.json.",
             Lang::Chinese  => "使用了从 ComicInfo.xml 或 meta.json 获取的标签。",
         }
@@ -3926,7 +3926,7 @@ impl Lang {
 
     pub fn key_status_click_hover(self) -> &'static str {
         match self {
-            Lang::Japanese => "押すと、取得状況の説明を開く。",
+            Lang::Japanese => "押すと、取得状況の説明を開きます。",
             Lang::English  => "Click to open an explanation of the status.",
             Lang::Chinese  => "点击打开获取状态的说明。",
         }
@@ -4038,7 +4038,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn key_pick_body(self) -> &'static str {
         match self {
-            Lang::Japanese => "チェックした名前のどれかに当たるファイルを探す（複数チェックはOR）。",
+            Lang::Japanese => "チェックした名前のどれかに当たるファイルを探します（複数チェックはOR）。",
             Lang::English  => "Find files matching any of the checked names (multiple checks are OR).",
             Lang::Chinese  => "搜索匹配任一已勾选名称的文件（多选为“或”）。",
         }
@@ -4054,7 +4054,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn key_search_no_ledger(self) -> &'static str {
         match self {
-            Lang::Japanese => "台帳（DB）が使えないため検索できない",
+            Lang::Japanese => "台帳（DB）が使えないため検索できません",
             Lang::English  => "Cannot search because the ledger (DB) is unavailable",
             Lang::Chinese  => "账本（DB）不可用，无法搜索",
         }
@@ -4079,7 +4079,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn key_search_busy(self) -> &'static str {
         match self {
-            Lang::Japanese => "別の検索を実行中のため、条件だけ入れた（検索は同時に1つだけ。終わってから「検索開始」を押す）",
+            Lang::Japanese => "別の検索を実行中のため、条件だけ入れました（検索は同時に1つだけです。終わってから「検索開始」を押してください）",
             Lang::English  => "Another search is running, so only the conditions were entered (one search at a time; press Start when it finishes)",
             Lang::Chinese  => "另一项搜索正在进行，仅填入了条件（同一时间只能搜索一项，结束后请点击“开始搜索”）",
         }
@@ -4113,7 +4113,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn relink_picker_hint(self) -> &'static str {
         match self {
-            Lang::Japanese => "元ファイルの移動先と思われるフォルダをダブルクリックで決定する。",
+            Lang::Japanese => "元ファイルの移動先と思われるフォルダをダブルクリックで決定します。",
             Lang::English  => "Double-click the folder where the original file was probably moved to.",
             Lang::Chinese  => "双击原文件可能被移动到的文件夹以确定。",
         }
@@ -4130,8 +4130,8 @@ For files without metadata, setting the main category etc. by hand and training 
     pub fn relink_confirm_body(self, count: usize, folder: &str) -> String {
         match self {
             Lang::Japanese => format!(
-                "お気に入りの{count}件について、次のフォルダの中から同じ内容のファイルを探す。\n{folder}\n\n\
-                 見つかったファイルへ、お気に入りの設定を付け替える。"
+                "お気に入りの{count}件について、次のフォルダの中から同じ内容のファイルを探します。\n{folder}\n\n\
+                 見つかったファイルへ、お気に入りの設定を付け替えます。"
             ),
             Lang::English => format!(
                 "Look for files with the same content as {count} favorite item(s) in this folder:\n{folder}\n\n\
@@ -4216,7 +4216,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn favorite_unset_confirm_body(self, count: usize) -> String {
         match self {
-            Lang::Japanese => format!("選択した{count}件を、お気に入りから外す。\n（評価・タグなど他の設定は残る）"),
+            Lang::Japanese => format!("選択した{count}件を、お気に入りから外します。\n（評価・タグなど他の設定は残る）"),
             Lang::English => format!("Remove {count} selected item(s) from favorites.\n(Ratings, tags, and other settings are kept.)"),
             Lang::Chinese => format!("将选中的{count}项从收藏中移除。\n（评分、标签等其他设置将保留）"),
         }
@@ -4232,7 +4232,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn favorite_unset_done_toast(self, count: usize) -> String {
         match self {
-            Lang::Japanese => format!("お気に入りから{count}件を外した"),
+            Lang::Japanese => format!("お気に入りから{count}件を外しました"),
             Lang::English => format!("Removed {count} item(s) from favorites"),
             Lang::Chinese => format!("已从收藏中移除{count}项"),
         }
@@ -4246,18 +4246,18 @@ For files without metadata, setting the main category etc. by hand and training 
                     (
                         "",
                         "ファイルが移動・リネームされて「開けない」状態になったお気に入りを、指定したフォルダの中の\n\
-                         同じ内容のファイルへ付け替える。ファイルの内容（フィンガープリント）で照合する。",
+                         同じ内容のファイルへ付け替えます。ファイルの内容（フィンガープリント）で照合します。",
                     ),
                     (
                         "■ 付け替えの結果",
-                        "移動先に設定が何も無ければ、★・タグ・お気に入りなど全ての設定が移る。\n\
-                         移動先に既に設定があるときは、移動先の設定を正としてお気に入りだけを足し、元の記録は削除される。\n\
-                         同じ内容のファイルが複数あって決められないときは、「DB内の重複の解決」に追加される。",
+                        "移動先に設定が何も無ければ、★・タグ・お気に入りなど全ての設定が移ります。\n\
+                         移動先に既に設定があるときは、移動先の設定を正としてお気に入りだけを足し、元の記録は削除されます。\n\
+                         同じ内容のファイルが複数あって決められないときは、「DB内の重複の解決」に追加されます。",
                     ),
                     (
                         "■ グレーアウトする場合",
-                        "選択に、開けないお気に入り（ID記録のあるもの）が1件も含まれないとき。\n\
-                         複数選択で実在するファイルが混ざるときは、開けないものだけが対象になる。",
+                        "選択に、開けないお気に入り（ID記録のあるもの）が1件も含まれないときです。\n\
+                         複数選択で実在するファイルが混ざるときは、開けないものだけが対象になります。",
                     ),
                 ],
             },
@@ -4312,9 +4312,9 @@ For files without metadata, setting the main category etc. by hand and training 
                 title: "お気に入り設定から外す",
                 sections: &[(
                     "",
-                    "選択したファイルをお気に入りから外す（所属フォルダも未整理も解除）。\n\
-                     評価・タグなど他の設定は残る。開けなくなったお気に入りの整理に使える。\n\
-                     2件以上を選んだときは、実行前に確認が出る。",
+                    "選択したファイルをお気に入りから外します（所属フォルダも未整理も解除）。\n\
+                     評価・タグなど他の設定は残ります。開けなくなったお気に入りの整理に使えます。\n\
+                     2件以上を選んだときは、実行前に確認が出ます。",
                 )],
             },
             Lang::English => HelpDoc {
@@ -4569,7 +4569,7 @@ For files without metadata, setting the main category etc. by hand and training 
     /// エクスプローラーのソートメニュー下部の補足。
     pub fn sort_menu_rating_note(self) -> &'static str {
         match self {
-            Lang::Japanese => "評価キーがONのときは評価キーが優先され、同順位を基本キーで並べる。任意キーの条件は選択中のボタンをもう一度押すと無効化可能。",
+            Lang::Japanese => "評価キーがONのときは評価キーが優先され、同順位を基本キーで並べます。任意キーの条件は選択中のボタンをもう一度押すと無効化可能です。",
             Lang::English  => "While a rating key is on it takes priority, and ties are ordered by the primary key. The optional key can be disabled by pressing its selected button again.",
             Lang::Chinese  => "开启评价排序键时优先按其排序，相同时再按基本排序键。可选键的条件可通过再次点击已选中的按钮来取消。",
         }
@@ -4613,7 +4613,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn menubar_autohide_hint(self) -> &'static str {
         match self {
-            Lang::Japanese => "ONの間、このバーは普段は引っ込み、ウィンドウ上端にポインタを寄せると出る",
+            Lang::Japanese => "ONの間、このバーは普段は引っ込み、ウィンドウ上端にポインタを寄せると出ます",
             Lang::English  => "While ON, this bar stays hidden and appears when the pointer nears the top edge",
             Lang::Chinese  => "开启时此栏平时隐藏，指针靠近窗口顶部时显示",
         }
@@ -4681,7 +4681,7 @@ For files without metadata, setting the main category etc. by hand and training 
 
     pub fn window_pos_auto_apply_hint(self) -> &'static str {
         match self {
-            Lang::Japanese => "ビューアーを開くたびに、このスロットの位置・サイズを適用する。チェックは1つだけ（全て外すと適用しない）。未記録のスロットは何もしない。",
+            Lang::Japanese => "ビューアーを開くたびに、このスロットの位置・サイズを適用します。チェックは1つだけです（全て外すと適用しません）。未記録のスロットは何もしません。",
             Lang::English  => "Apply this slot's position/size every time the viewer opens. Only one slot can be checked (uncheck all to disable). An empty slot does nothing.",
             Lang::Chinese  => "每次打开查看器时应用此槽位的位置与大小。只能勾选一个（全部取消则不应用）。空槽位不执行任何操作。",
         }
