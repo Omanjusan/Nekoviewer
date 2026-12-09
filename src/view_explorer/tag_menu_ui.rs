@@ -33,7 +33,7 @@ impl NekoviewApp {
         ui.vertical_centered(|ui| {
             if ui.button(i18n::render(|t| t.tag_panel_manager_button().to_string())).clicked() {
                 self.tag_entry_menu_open = true;
-                self.tag_incr_count = None;
+                self.tag_incr_info = None;
             }
         });
     }
@@ -47,18 +47,8 @@ impl NekoviewApp {
         let enabled = self.can_start_tag_scan();
         let trial = self.tag_trial_active;
         let targets = self.tag_scan_targets().len();
-        let incr_count = if enabled {
-            match self.tag_incr_count {
-                Some(n) => n,
-                None => {
-                    let n = self.tag_incremental_targets().len();
-                    self.tag_incr_count = Some(n);
-                    n
-                }
-            }
-        } else {
-            0
-        };
+        let incr = if enabled { Some(self.tag_incr_info()) } else { None };
+        let incr_count = incr.map_or(0, |i| i.count);
         let (excluded_raw, excluded_invalid) = self.tag_scan_excluded();
         let excluded_total = excluded_raw + excluded_invalid;
         let rules_on = self.tag_rules.rules.iter().filter(|r| r.enabled).count();
@@ -101,15 +91,26 @@ impl NekoviewApp {
             } else {
                 i18n::as_ja(|| i18n::render(|t| t.tag_scan_unavailable_hint().to_string()))
             };
-            if main_button(ui, ctext::menu_main_title(), None, ctext::menu_main_sub(), enabled, &reason) {
+            let full_hover = if enabled { "" } else { reason.as_str() };
+            if main_button(ui, ctext::menu_main_title(), None, ctext::menu_main_sub(), ctext::menu_main_sub_disabled(), enabled, full_hover) {
                 pick = Some(EntryPick::Scan(TagScanMode::Full));
             }
             ui.add_space(8.0);
             // インクリメンタル走査: 未処理が0件なら押せない（理由はホバー）。試用中などは全ファイル走査と同じ理由。
             let incr_enabled = enabled && incr_count > 0;
-            let incr_reason = if enabled { i18n::as_ja(|| ctext::menu_incr_none_hint().to_string()) } else { reason.clone() };
+            // ホバー: 押せないときは理由。押せるときも、初回だけは、件数の数え方を説明する。
+            let incr_reason = if !enabled {
+                reason.clone()
+            } else if incr_count == 0 {
+                i18n::as_ja(|| ctext::menu_incr_none_hint().to_string())
+            } else if incr.is_some_and(|i| i.first_run) {
+                i18n::as_ja(|| ctext::menu_incr_first_hint().to_string())
+            } else {
+                String::new()
+            };
             let incr_count_text = if enabled { Some(ctext::menu_incr_count(incr_count)) } else { None };
-            if main_button(ui, ctext::menu_incr_title(), incr_count_text.as_deref(), ctext::menu_incr_sub(), incr_enabled, &incr_reason) {
+            let incr_disabled_sub = if enabled { ctext::menu_incr_sub_none() } else { ctext::menu_main_sub_disabled() };
+            if main_button(ui, ctext::menu_incr_title(), incr_count_text.as_deref(), ctext::menu_incr_sub(), incr_disabled_sub, incr_enabled, &incr_reason) {
                 pick = Some(EntryPick::Scan(TagScanMode::Incremental));
             }
             ui.add_space(14.0);
@@ -167,17 +168,15 @@ impl NekoviewApp {
         self.cache_db.as_ref().is_none_or(|db| crate::neko_dir::read_tag_scan_stamps(db).is_empty())
     }
 
-    /// 「処理済みとして扱う」ファイル: 対象のうち、すでにタグが付いているもの（名前, mtime, size）。
+    /// 「処理済みとして扱う」ファイル: 対象のうち、すでにタグが付いているもの（名前, mtime, size）。タグはフォルダ丸ごと1回で読む。
     fn tag_scan_tagged_rows(&self) -> Vec<(String, i64, u64)> {
         let Some(db) = self.spread_db.as_ref() else { return Vec::new() };
+        let tagged = crate::spread_state::list_dir_tagged_names(db, &self.current_dir);
         self.tag_scan_targets()
             .iter()
             .filter_map(|p| {
                 let name = p.file_name()?.to_str()?;
-                if crate::spread_state::read_archive_tags(db, &self.current_dir, name).is_empty() {
-                    return None;
-                }
-                Some((name.to_owned(), crate::neko_dir::file_mtime(p), crate::neko_dir::file_size(p)))
+                tagged.contains(name).then(|| (name.to_owned(), crate::neko_dir::file_mtime(p), crate::neko_dir::file_size(p)))
             })
             .collect()
     }
@@ -185,6 +184,7 @@ impl NekoviewApp {
     /// インクリメンタル走査の初回ダイアログ（処理済みの記録が無いフォルダで、最初に押したときだけ）。
     pub(super) fn draw_tag_incr_first_modal(&mut self, ctx: &egui::Context) {
         let Some(mut choice) = self.tag_incr_first else { return };
+        let info = self.tag_incr_info();
         let (mut run, mut cancel) = (false, false);
         let modal = self.explorer_modal(ctx, "tag_incr_first").show(ctx, |ui| {
             ui.set_width(560.0);
@@ -193,8 +193,8 @@ impl NekoviewApp {
             ui.label(egui::RichText::new(ctext::incr_first_lead()).weak());
             ui.add_space(10.0);
             for (value, label, desc, recommended) in [
-                (IncrFirstChoice::SkipTagged, ctext::incr_first_b_label(), ctext::incr_first_b_desc(), true),
-                (IncrFirstChoice::AllUnprocessed, ctext::incr_first_a_label(), ctext::incr_first_a_desc(), false),
+                (IncrFirstChoice::SkipTagged, ctext::incr_first_b_label(), ctext::incr_first_b_desc(info.tagged, info.count), true),
+                (IncrFirstChoice::AllUnprocessed, ctext::incr_first_a_label(), ctext::incr_first_a_desc(info.total), false),
             ] {
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut choice, value, egui::RichText::new(label).strong());
@@ -204,7 +204,7 @@ impl NekoviewApp {
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(24.0);
-                    ui.add(egui::Label::new(egui::RichText::new(desc).weak().size(13.0)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(&desc).weak().size(13.0)).wrap());
                 });
                 ui.add_space(8.0);
             }
@@ -259,7 +259,7 @@ fn close_button(ui: &mut egui::Ui) -> egui::Response {
 
 /// 主導線の大きな長方形。押せるときは塗りつぶし、押せないときは薄い塗りと枠だけにして、理由をホバーで出す。押されたら true。
 /// `count` は大見出しの直後に、少し小さく出す対象件数。
-fn main_button(ui: &mut egui::Ui, title: &str, count: Option<&str>, sub_text: &str, enabled: bool, reason: &str) -> bool {
+fn main_button(ui: &mut egui::Ui, title: &str, count: Option<&str>, sub_text: &str, disabled_sub: &str, enabled: bool, reason: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(MENU_W, MAIN_H), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let vis = ui.visuals();
     let (fill, fg, sub_fg, stroke) = if enabled {
@@ -276,11 +276,12 @@ fn main_button(ui: &mut egui::Ui, title: &str, count: Option<&str>, sub_text: &s
     if let Some(count) = count {
         painter.text(egui::pos2(title_rect.right() + 14.0, title_rect.center().y + 3.0), egui::Align2::LEFT_CENTER, count, egui::FontId::proportional(20.0), sub_fg);
     }
-    let sub = if enabled { sub_text } else { ctext::menu_main_sub_disabled() };
+    let sub = if enabled { sub_text } else { disabled_sub };
     painter.text(egui::pos2(left, rect.center().y + 20.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(15.0), sub_fg);
     painter.text(egui::pos2(rect.right() - 22.0, rect.center().y), egui::Align2::RIGHT_CENTER, "▶", egui::FontId::proportional(28.0), sub_fg);
+    // ホバーの文は、押せないときの理由、または押せるときの補足（空なら出さない）。
+    let resp = if reason.is_empty() { resp } else { resp.on_hover_text(reason) };
     if !enabled {
-        resp.on_hover_text(reason);
         return false;
     }
     resp.clicked()

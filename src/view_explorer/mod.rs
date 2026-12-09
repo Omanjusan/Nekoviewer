@@ -1194,7 +1194,7 @@ pub struct NekoviewApp {
     /// 走査中・直近の結果の、走査モード。
     tag_scan_mode: tag_scan::TagScanMode,
     /// 入口メニューに出す、インクリメンタル走査の対象件数（メニューを開いたとき取り直す）。
-    tag_incr_count: Option<usize>,
+    tag_incr_info: Option<tag_scan::IncrInfo>,
     /// 直近の走査結果（メモリのみ。候補生成・確認ウィンドウ・適用が読む）。
     tag_scan_result: Option<tag_scan::TagScanResult>,
     /// 開いているタグ候補の確認ウィンドウ（2枚）。
@@ -1957,7 +1957,7 @@ impl NekoviewApp {
             tag_scan_job: None,
             tag_scan_mode_pending: tag_scan::TagScanMode::Full,
             tag_scan_mode: tag_scan::TagScanMode::Full,
-            tag_incr_count: None,
+            tag_incr_info: None,
             tag_incr_first: None,
             tag_scan_assumed_pending: Vec::new(),
             tag_scan_assumed: Vec::new(),

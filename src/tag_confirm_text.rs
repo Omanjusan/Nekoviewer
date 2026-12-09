@@ -610,22 +610,22 @@ pub(crate) fn incr_first_lead() -> &'static str {
 pub(crate) fn incr_first_a_label() -> &'static str {
     i18n::tr("全ファイルを未処理として走査", "Scan all files as unprocessed", "将全部文件视为未处理并扫描")
 }
-pub(crate) fn incr_first_a_desc() -> &'static str {
-    i18n::tr(
-        "すべてのファイルを走査します（全ファイル走査と同じ範囲）。結果を確定すると、走査した全ファイルが処理済みになります。",
-        "Scans every file (the same range as a full scan). When you confirm the result, all scanned files become processed.",
-        "扫描全部文件（范围与全部文件扫描相同）。确认结果后，所有已扫描的文件都会变为已处理。",
-    )
+pub(crate) fn incr_first_a_desc(total: usize) -> String {
+    i18n::render(|l| match l {
+        Lang::Japanese => format!("全{total}件を走査します。結果を確定すると、全ファイルが処理済みになります。"),
+        Lang::English => format!("Scans all {total} file(s). When you confirm the result, all of them become processed."),
+        Lang::Chinese => format!("扫描全部 {total} 个文件。确认结果后，全部文件都会变为已处理。"),
+    })
 }
 pub(crate) fn incr_first_b_label() -> &'static str {
     i18n::tr("タグが付いているファイルを処理済みとして扱う", "Treat files that already have tags as processed", "将已有标签的文件视为已处理")
 }
-pub(crate) fn incr_first_b_desc() -> &'static str {
-    i18n::tr(
-        "すでにタグが付いているファイルは走査せず、処理済みにします。残りのファイルだけを走査します。",
-        "Files that already have tags are skipped and marked as processed. Only the remaining files are scanned.",
-        "已有标签的文件不再扫描，直接标记为已处理。只扫描其余文件。",
-    )
+pub(crate) fn incr_first_b_desc(tagged: usize, rest: usize) -> String {
+    i18n::render(|l| match l {
+        Lang::Japanese => format!("タグ付き{tagged}件を処理済みにし、残り{rest}件だけを走査します。"),
+        Lang::English => format!("Marks the {tagged} tagged file(s) as processed and scans only the remaining {rest}."),
+        Lang::Chinese => format!("将已有标签的 {tagged} 个文件标记为已处理，只扫描其余 {rest} 个。"),
+    })
 }
 pub(crate) fn incr_first_recommended() -> &'static str {
     i18n::tr("推奨", "Recommended", "推荐")
@@ -643,6 +643,22 @@ pub(crate) fn incr_first_all_tagged_toast(n: usize) -> String {
         Lang::English => format!("All {n} file(s) already have tags, so they are all marked as processed (nothing to scan)"),
         Lang::Chinese => format!("全部 {n} 个文件都已有标签，已全部标记为已处理（没有需要扫描的文件）"),
     })
+}
+/// 初回（処理済みの記録が無い）に、ボタンの件数の数え方を説明するホバー。
+pub(crate) fn menu_incr_first_hint() -> &'static str {
+    i18n::tr(
+        "初回は、タグが付いていないファイルの数を表示しています（走査の前に、初回ダイアログで変更できます）",
+        "On the first run, this counts files without tags (you can change this in the first-run dialog before scanning)",
+        "首次运行时，显示的是没有标签的文件数（扫描前可在首次对话框中更改）",
+    )
+}
+/// インクリメンタル走査が0件のときの、ボタンの説明文（試用中などの「いまは実行できません」と区別する）。
+pub(crate) fn menu_incr_sub_none() -> &'static str {
+    i18n::tr(
+        "追加されたファイルが検出されないため、実行できません",
+        "No added files were detected, so this cannot be run",
+        "未检测到新增的文件，无法执行",
+    )
 }
 /// インクリメンタル走査が0件で押せないときの、ホバーの理由。
 pub(crate) fn menu_incr_none_hint() -> &'static str {
@@ -2126,13 +2142,13 @@ mod i18n_coverage {
         ("incr_first_title", incr_first_title),
         ("incr_first_lead", incr_first_lead),
         ("incr_first_a_label", incr_first_a_label),
-        ("incr_first_a_desc", incr_first_a_desc),
         ("incr_first_b_label", incr_first_b_label),
-        ("incr_first_b_desc", incr_first_b_desc),
+        ("menu_incr_first_hint", menu_incr_first_hint),
         ("incr_first_recommended", incr_first_recommended),
         ("incr_first_cancel", incr_first_cancel),
         ("incr_first_run", incr_first_run),
         ("menu_incr_sub", menu_incr_sub),
+        ("menu_incr_sub_none", menu_incr_sub_none),
         ("menu_incr_none_hint", menu_incr_none_hint),
         ("menu_main_sub_disabled", menu_main_sub_disabled),
         ("menu_group_label", menu_group_label),

@@ -236,6 +236,34 @@ pub(super) enum IncrFirstChoice {
     SkipTagged,
 }
 
+/// インクリメンタル走査の件数の表示用。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct IncrInfo {
+    /// ボタンに出す件数。初回（スタンプ無し）は「タグ未付与のファイル数」（推奨の選択で走査される件数）、2回目以降は未処理の件数。
+    pub count: usize,
+    /// このフォルダにスタンプが1件も無い（初回）。
+    pub first_run: bool,
+    /// 対象の総数。
+    pub total: usize,
+    /// 対象のうち、すでにタグが付いている数（初回のときだけ数える。2回目以降は 0）。
+    pub tagged: usize,
+}
+
+/// 件数の表示を作る。`stamps` が空なら初回として、タグ付き（`tagged_names`）を除いた数を `count` にする。
+pub(super) fn incr_info(
+    targets: &[PathBuf],
+    stamps: &std::collections::HashMap<String, (i64, u64)>,
+    tagged_names: &std::collections::HashSet<String>,
+    stat: impl Fn(&Path) -> (i64, u64),
+) -> IncrInfo {
+    let total = targets.len();
+    if stamps.is_empty() {
+        let tagged = targets.iter().filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| tagged_names.contains(n))).count();
+        return IncrInfo { count: total - tagged, first_run: true, total, tagged };
+    }
+    IncrInfo { count: pick_unprocessed(targets, stamps, stat).len(), first_run: false, total, tagged: 0 }
+}
+
 /// `targets` のうち、タグ抽出が未処理のものだけを返す（順序は保つ）。`stat` は（mtime, size）を返す。
 /// スタンプが無い、または mtime・size が違うものが未処理。
 pub(super) fn pick_unprocessed(targets: &[PathBuf], stamps: &std::collections::HashMap<String, (i64, u64)>, stat: impl Fn(&Path) -> (i64, u64)) -> Vec<PathBuf> {
@@ -344,6 +372,22 @@ impl NekoviewApp {
         )
     }
 
+    /// 入口メニュー・初回ダイアログに出す件数（メニューを開いたとき取り直す。開いている間は使い回す）。
+    pub(super) fn tag_incr_info(&mut self) -> IncrInfo {
+        if let Some(i) = self.tag_incr_info {
+            return i;
+        }
+        let stamps = self.cache_db.as_ref().map(crate::neko_dir::read_tag_scan_stamps).unwrap_or_default();
+        // タグ付きの判定は、初回（スタンプ無し）のときだけ要る。フォルダ丸ごと1回で読む。
+        let tagged = match (stamps.is_empty(), self.spread_db.as_ref()) {
+            (true, Some(db)) => crate::spread_state::list_dir_tagged_names(db, &self.current_dir),
+            _ => Default::default(),
+        };
+        let info = incr_info(&self.tag_scan_targets(), &stamps, &tagged, |p| (crate::neko_dir::file_mtime(p), crate::neko_dir::file_size(p)));
+        self.tag_incr_info = Some(info);
+        info
+    }
+
     /// インクリメンタル走査の対象（`tag_scan_targets` のうち、タグ抽出が未処理のもの）。
     pub(super) fn tag_incremental_targets(&self) -> Vec<PathBuf> {
         let stamps = self.cache_db.as_ref().map(crate::neko_dir::read_tag_scan_stamps).unwrap_or_default();
@@ -376,7 +420,7 @@ impl NekoviewApp {
                 if let Some(db) = self.cache_db.as_ref() {
                     crate::neko_dir::write_tag_scan_stamps(db, &assumed);
                 }
-                self.tag_incr_count = None;
+                self.tag_incr_info = None;
                 self.set_toast(ctext::incr_first_all_tagged_toast(assumed.len()));
             }
             return;
@@ -464,7 +508,7 @@ impl NekoviewApp {
         if let Some(db) = db {
             crate::neko_dir::write_tag_scan_stamps(&db, rows);
         }
-        self.tag_incr_count = None;
+        self.tag_incr_info = None;
     }
 
     /// 走査結果の詳細・ページ数を、そのフォルダの cache.redb に一括で書く（リストの列がすぐ埋まる）。
@@ -565,6 +609,43 @@ mod tests {
 
     fn run(dir: &Path, targets: &[PathBuf]) -> TagScanResult {
         run_scan(dir.to_path_buf(), targets, None, &AtomicUsize::new(0), &AtomicBool::new(false))
+    }
+
+    #[test]
+    fn incr_info_counts_untagged_on_first_run_and_unprocessed_afterwards() {
+        // 全1000件のうち750件にタグ付き、スタンプ無し（旧DB）。
+        let targets: Vec<PathBuf> = (0..1000).map(|i| PathBuf::from(format!("/x/{i}.zip"))).collect();
+        let tagged: std::collections::HashSet<String> = (0..750).map(|i| format!("{i}.zip")).collect();
+        let stat = |_: &Path| (1, 1);
+        let first = incr_info(&targets, &Default::default(), &tagged, stat);
+        assert_eq!(first, IncrInfo { count: 250, first_run: true, total: 1000, tagged: 750 });
+        // 全部タグ付きなら0件（押せない）。
+        let all: std::collections::HashSet<String> = (0..1000).map(|i| format!("{i}.zip")).collect();
+        assert_eq!(incr_info(&targets, &Default::default(), &all, stat).count, 0);
+        // スタンプがあれば、タグ付きは数えず、スタンプ基準の未処理数。
+        let mut stamps = std::collections::HashMap::new();
+        for i in 0..970 {
+            stamps.insert(format!("{i}.zip"), (1, 1));
+        }
+        let later = incr_info(&targets, &stamps, &tagged, stat);
+        assert_eq!(later, IncrInfo { count: 30, first_run: false, total: 1000, tagged: 0 });
+    }
+
+    #[test]
+    fn list_dir_tagged_names_reads_a_whole_folder_at_once() {
+        let root = temp_dir("tagged_names");
+        let db = crate::spread_state::open_spread_db(&root).unwrap();
+        for (name, n) in [("tagged.zip", 3000u32), ("untagged.zip", 3100), ("cleared.zip", 3200)] {
+            std::fs::write(root.join(name), (0..n).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
+            crate::file_identity::ensure_record(&db, &root, name).unwrap();
+        }
+        assert!(crate::spread_state::write_archive_tags(&db, &root, "tagged.zip", &[7]));
+        assert!(crate::spread_state::write_archive_tags(&db, &root, "cleared.zip", &[5]));
+        assert!(crate::spread_state::write_archive_tags(&db, &root, "cleared.zip", &[]));
+        let names = crate::spread_state::list_dir_tagged_names(&db, &root);
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(names.contains("tagged.zip"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

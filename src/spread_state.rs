@@ -352,6 +352,17 @@ pub fn list_dir_entries(db: &Arc<Mutex<Database>>, dir: &Path) -> Vec<(String, P
         .collect()
 }
 
+/// dir 配下で、タグが1つ以上付いているファイル名の集合（フォルダ丸ごと1トランザクションで読む。ファイルごとに引くより軽い）。
+pub fn list_dir_tagged_names(db: &Arc<Mutex<Database>>, dir: &Path) -> std::collections::HashSet<String> {
+    let Ok(db) = db.lock() else { return Default::default() };
+    let Ok(tx) = db.begin_read() else { return Default::default() };
+    crate::file_settings::dir_effective_tx(&tx, &dir_prefix(dir))
+        .into_iter()
+        .filter(|(_, e)| e.tags.as_ref().is_some_and(|t| !t.is_empty()))
+        .map(|(name, _)| name)
+        .collect()
+}
+
 pub(crate) fn make_key(dir: &Path, filename: &str) -> String {
     let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     format!("{}\0{}", key.to_string_lossy(), filename)
