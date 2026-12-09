@@ -2658,7 +2658,9 @@ impl ViewerState {
         }
         let t = i18n::t();
         ui.scope(|ui| {
-            ui.set_max_width(420.0);
+            // 注意文の折り返し幅は、同じメニューのグリッド（キー行）の幅に合わせる。
+            // グリッドの幅は前フレームの実測値（初回は既定値）。注意文の長さでメニューが広がらないようにする上限でもある。
+            ui.set_max_width(Self::backend_notice_wrap_width(ui.ctx()));
             let next_label = match mode {
                 Mode::XWayland => {
                     ui.label(t.backend_xwayland_running());
@@ -2681,6 +2683,31 @@ impl ViewerState {
         });
     }
 
+    /// 注意文の折り返し幅の既定値（グリッド幅が未測定のとき）。
+    const BACKEND_NOTICE_DEFAULT_WIDTH: f32 = 420.0;
+    /// グリッド幅がこれより狭いときは、この幅まで確保する（極端に細く折り返さないため）。
+    const BACKEND_NOTICE_MIN_WIDTH: f32 = 240.0;
+
+    fn backend_notice_width_id() -> egui::Id {
+        egui::Id::new("window_pos_menu_grid_width")
+    }
+
+    fn backend_notice_wrap_width(ctx: &egui::Context) -> f32 {
+        ctx.data(|d| d.get_temp::<f32>(Self::backend_notice_width_id()))
+            .map(|w| w.max(Self::BACKEND_NOTICE_MIN_WIDTH))
+            .unwrap_or(Self::BACKEND_NOTICE_DEFAULT_WIDTH)
+    }
+
+    /// 実測したグリッド幅を覚える。値が変わったら、次フレームで折り返しを合わせ直すために再描画を要求する。
+    fn remember_window_pos_grid_width(ctx: &egui::Context, width: f32) {
+        let id = Self::backend_notice_width_id();
+        let prev = ctx.data(|d| d.get_temp::<f32>(id));
+        if prev.map_or(true, |p| (p - width).abs() > 0.5) {
+            ctx.data_mut(|d| d.insert_temp(id, width));
+            ctx.request_repaint();
+        }
+    }
+
     /// 「次回起動時に XWayland で起動する」を変える。app 側への永続化は出力経由。
     fn set_launch_x11(&mut self, next: bool) {
         crate::display_backend::set_next_launch_x11(next);
@@ -2699,7 +2726,7 @@ impl ViewerState {
         let t = i18n::t();
         self.draw_backend_notice(ui);
         let monitors = Self::slot_monitors(ctx, input.monitor_size);
-        egui::Grid::new("window_pos_menu_grid").num_columns(6).show(ui, |ui| {
+        let grid = egui::Grid::new("window_pos_menu_grid").num_columns(6).show(ui, |ui| {
             for i in 0..4usize {
                 let key = keymap.apply_slot_key_label(i).unwrap_or_else(|| t.window_pos_key_none().to_owned());
                 let slot = self.slots[i];
@@ -2736,6 +2763,7 @@ impl ViewerState {
                 ui.end_row();
             }
         });
+        Self::remember_window_pos_grid_width(ctx, grid.response.rect.width());
     }
 
     /// フルスクリーン時ソートバーのクローズボタン。
@@ -10300,5 +10328,32 @@ mod image_info_spread_tests {
         // 元画像はテクスチャの2倍なので、元寸法基準の倍率は、テクスチャ基準の半分。
         let shown: f32 = text.rsplit("(x").next().unwrap().trim_end_matches(')').parse().unwrap();
         assert!((shown - scale * 0.5).abs() < 0.006, "shown={shown} scale={scale}");
+    }
+}
+
+#[cfg(test)]
+mod backend_notice_width_tests {
+    use super::ViewerState;
+
+    #[test]
+    fn unmeasured_grid_uses_default_width() {
+        let ctx = egui::Context::default();
+        assert_eq!(ViewerState::backend_notice_wrap_width(&ctx), ViewerState::BACKEND_NOTICE_DEFAULT_WIDTH);
+    }
+
+    #[test]
+    fn follows_the_measured_grid_width() {
+        let ctx = egui::Context::default();
+        ViewerState::remember_window_pos_grid_width(&ctx, 540.0);
+        assert_eq!(ViewerState::backend_notice_wrap_width(&ctx), 540.0);
+        ViewerState::remember_window_pos_grid_width(&ctx, 610.0);
+        assert_eq!(ViewerState::backend_notice_wrap_width(&ctx), 610.0);
+    }
+
+    #[test]
+    fn very_narrow_grid_is_clamped_to_the_minimum() {
+        let ctx = egui::Context::default();
+        ViewerState::remember_window_pos_grid_width(&ctx, 100.0);
+        assert_eq!(ViewerState::backend_notice_wrap_width(&ctx), ViewerState::BACKEND_NOTICE_MIN_WIDTH);
     }
 }
