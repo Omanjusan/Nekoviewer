@@ -270,7 +270,7 @@ impl super::NekoviewApp {
         }
         if changed {
             if self.dup_filter || self.dup_sort {
-                self.resort_keeping_selection_always();
+                self.keeping_return_anchor(Self::resort_keeping_selection_always);
             }
             self.egui_ctx.request_repaint();
         }

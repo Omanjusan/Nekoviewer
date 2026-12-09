@@ -272,6 +272,11 @@ impl NekoviewApp {
 
     /// リロードボタンから呼ばれる。ドライブ一覧・現在CD位置・ツリーを再スキャンする。
     pub(super) fn reload_current(&mut self) {
+        // 類似ファイル一覧の間は、一覧を閉じずに集め直す。
+        if self.viewing_similar.is_some() {
+            self.refresh_similar_view();
+            return;
+        }
         // お気に入り一覧表示中は実ディレクトリの概念が無く、start_scan()を呼ぶと
         // enter_favorite_view が差し替えた self.archives を実フォルダの中身で
         // 上書きしてしまう（exit_favorite_view相当が意図せず起きる）ため、実フォルダの
@@ -370,6 +375,7 @@ impl NekoviewApp {
         }
         // 実フォルダを読み込み直すなら、類似ファイル一覧は閉じる扱い（archives が置き換わるため）。
         self.close_similar_view_state();
+        self.return_anchor = None;
         self.on_marker_dir_scan();
         self.thumb_session.fetch_add(1, Ordering::AcqRel);
         // ネットワークマウント配下ではサブフォルダの更新日時を取らない（日付ソートでは末尾になる）
@@ -1090,7 +1096,7 @@ impl NekoviewApp {
         // マーカーの顔ぶれが変わったら、「重複」絞り込みの結果も作り直す。
         self.request_marker_probe();
         if self.dup_filter {
-            self.recompute_filter();
+            self.keeping_return_anchor(Self::recompute_filter);
         }
     }
 

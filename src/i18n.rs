@@ -634,12 +634,12 @@ impl Lang {
         }
     }
 
-    /// 類似ファイル一覧: 重複列の代わりになる、基準の列の見出し。
-    pub fn similar_refresh(self) -> &'static str {
+    /// 類似ファイル一覧の間の「⟳」の説明。
+    pub fn similar_reload_tip(self) -> &'static str {
         match self {
-            Lang::Japanese => "更新",
-            Lang::English  => "Refresh",
-            Lang::Chinese  => "刷新",
+            Lang::Japanese => "類似ビューをリロード",
+            Lang::English  => "Reload similar view",
+            Lang::Chinese  => "重新加载相似视图",
         }
     }
 
@@ -648,6 +648,65 @@ impl Lang {
             Lang::Japanese => "この組を正常として消す",
             Lang::English  => "Dismiss this group as normal",
             Lang::Chinese  => "将这组标记为正常并清除",
+        }
+    }
+
+    /// 「この組を正常として消す」の確認ダイアログ: 表題。
+    pub fn similar_dismiss_confirm_title(self) -> &'static str {
+        match self {
+            Lang::Japanese => "この組を正常として消しますか？",
+            Lang::English  => "Dismiss this group as normal?",
+            Lang::Chinese  => "要将这组标记为正常并清除吗？",
+        }
+    }
+
+    pub fn similar_dismiss_confirm_no_delete(self) -> &'static str {
+        match self {
+            Lang::Japanese => "ファイルは削除されません。消えるのはマーカー（目印）だけです。",
+            Lang::English  => "No files are deleted. Only the markers are removed.",
+            Lang::Chinese  => "不会删除任何文件。清除的只是标记。",
+        }
+    }
+
+    /// 類似ファイル一覧（同じ内容）で消すときの説明。
+    pub fn similar_dismiss_confirm_same(self) -> &'static str {
+        match self {
+            Lang::Japanese => "同じ内容のファイルを「分かった上で持っている（問題なし）」として扱い、この組の重複マーカーを表示しないようにします。",
+            Lang::English  => "Treats these identical files as kept on purpose (not a problem) and stops showing the duplicate markers for this group.",
+            Lang::Chinese  => "将这些内容相同的文件视为有意保留（没有问题），不再显示该组的重复标记。",
+        }
+    }
+
+    /// 似ている画像ビューで消すときの説明。
+    pub fn similar_dismiss_confirm_look_alike(self) -> &'static str {
+        match self {
+            Lang::Japanese => "基準のファイルと一覧の各ファイルを「似ているが別物」として記録し、この組には「？」マーカーを付けないようにします（しきい値を変えても付きません）。",
+            Lang::English  => "Records the base file and each listed file as similar but different, and stops showing the \"?\" marker for these pairs (even if the threshold changes).",
+            Lang::Chinese  => "将基准文件与列表中的各文件记录为“相似但不同”，这些组合不再显示“？”标记（更改阈值也不显示）。",
+        }
+    }
+
+    pub fn similar_dismiss_confirm_undo(self) -> &'static str {
+        match self {
+            Lang::Japanese => "後から元に戻せます: 下段の「消去済」の右にある ↩ ボタン（消した組の一覧）。確定すると通常の一覧に戻ります。",
+            Lang::English  => "You can undo this later with the ↩ button next to \"Dismissed\" in the bottom bar (list of dismissed groups). Confirming returns you to the normal list.",
+            Lang::Chinese  => "之后可以撤销：使用底栏“已清除”右侧的 ↩ 按钮（已清除组列表）。确认后返回普通列表。",
+        }
+    }
+
+    pub fn similar_dismiss_confirm_ok(self) -> &'static str {
+        match self {
+            Lang::Japanese => "確定",
+            Lang::English  => "Confirm",
+            Lang::Chinese  => "确定",
+        }
+    }
+
+    pub fn similar_dismiss_confirm_cancel(self) -> &'static str {
+        match self {
+            Lang::Japanese => "キャンセル",
+            Lang::English  => "Cancel",
+            Lang::Chinese  => "取消",
         }
     }
 
@@ -702,9 +761,9 @@ impl Lang {
     /// 類似ファイル一覧: 元のフォルダ表示へ戻るボタン。
     pub fn similar_back(self) -> &'static str {
         match self {
-            Lang::Japanese => "← 類似ビューから戻る",
-            Lang::English  => "← Back from similar view",
-            Lang::Chinese  => "← 从相似视图返回",
+            Lang::Japanese => "通常の一覧に戻る",
+            Lang::English  => "Back to normal list",
+            Lang::Chinese  => "返回普通列表",
         }
     }
 

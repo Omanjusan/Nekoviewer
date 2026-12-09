@@ -106,7 +106,7 @@ impl NekoviewApp {
         self.switch_folder_tab(FolderPaneTab::VirtualFolders);
         self.focused_pane = FocusPane::VirtualTab;
         self.select_virtual_node(id);
-        self.similar_return = Some(file);
+        self.similar_return = Some((file, Vec::new()));
         self.persist_state();
     }
 

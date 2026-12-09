@@ -242,6 +242,7 @@ impl NekoviewApp {
             && self.tag_apply_job.is_none()
             && self.tag_discard_job.is_none()
             && self.tag_trial_dialog.is_none()
+            && self.similar_dismiss_confirm.is_none()
             && self.tree_sort_dialog.is_none()
             && !self.tag_manager_open
             && !self.tag_search_filter_focused(&ctx)
@@ -313,6 +314,7 @@ impl NekoviewApp {
         // 描かれた行のうち、まだ判定していないものの「？」の照合を依頼する（検索タブの新モードの結果のみ）。
         self.submit_sim_cross_requests();
         self.draw_dismissed_window(&ctx);
+        self.draw_similar_dismiss_confirm(&ctx);
         self.draw_search_notice_dialog(&ctx);
         self.draw_detail_window(&ctx);
         self.draw_tag_scan_overlay(&ctx);
@@ -763,7 +765,13 @@ impl NekoviewApp {
             // ── リロード（ツリー・現在CD位置の再スキャン） ────────────────
             let r_reload = ui.button("⟳");
             if is_cursor(MenuBarButton::Reload) { draw_cursor_ring(ui, r_reload.rect); }
-            help_tip(&r_reload, help_on, &help_reload);
+            // 類似ファイル一覧の間は役割が変わるので、ヘルプ表示OFFでも説明を出す。
+            let r_reload = if self.viewing_similar.is_some() {
+                r_reload.on_hover_text(i18n::as_ja(|| i18n::t().similar_reload_tip()))
+            } else {
+                help_tip(&r_reload, help_on, &help_reload);
+                r_reload
+            };
             if r_reload.clicked() {
                 self.reload_current();
             }
@@ -2646,7 +2654,8 @@ impl NekoviewApp {
         let in_search_ui = self.folder_pane_tab == FolderPaneTab::Search
             || self.viewing_search.is_some();
 
-        self.draw_similar_banner(ui);
+        let covered_w = if self.tag_panel_open { self.tag_panel_width } else { PANEL_TAB_WIDTH };
+        self.draw_similar_banner(ui, covered_w);
 
         // パス行: 左端に表示モード切替、その右にパス（モード切替の分だけ右へ寄る）。
         ui.horizontal(|ui| {
@@ -2870,7 +2879,14 @@ impl NekoviewApp {
             ui.add_space(RIGHT_GAP);
 
             if changed {
+                self.return_anchor = None;
                 self.recompute_filter();
+                // 絞り込み・解除で並びの位置がずれるので、セレクターが見える位置へ追従させる。
+                if let Some(idx) = self.selected_archive_index
+                    && self.reveal_archive(idx)
+                {
+                    ui.ctx().request_repaint();
+                }
             }
         });
     }
@@ -3423,6 +3439,7 @@ impl NekoviewApp {
         let list_mode = self.view_mode.mode != super::view_mode::ViewMode::Card;
         let cols = if list_mode { 1 } else { (((avail_w + GAP) / (cell_w + GAP)).floor() as usize).max(1) };
         self.explorer_cols = cols;
+        self.apply_pending_reveal();
 
         // 列数が変わったフレームでは、見ていた位置（選択カード、無ければ上端の行）を保つように
         // オフセットを決め直す。ScrollAreaへ渡す前に適用する。

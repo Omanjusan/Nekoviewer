@@ -124,7 +124,7 @@ impl NekoviewApp {
         self.switch_folder_tab(FolderPaneTab::RealTree);
         self.focused_pane = FocusPane::TreeTab;
         self.navigate_to(dir.clone(), DirectoryNavigationSource::ItemPane);
-        self.similar_return = Some(file);
+        self.similar_return = Some((file, Vec::new()));
         self.persist_state();
         match outcome {
             RootOutcome::NoDrive => self.set_toast(i18n::t().virtual_open_no_drive()),

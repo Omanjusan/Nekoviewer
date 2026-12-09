@@ -7,7 +7,8 @@
 //! - 実フォルダのスキャンや状態の再読み込みが一覧を上書きしないよう、`start_scan` は一覧を閉じる扱い、
 //!   `reload_dir_state_maps` は何もしない
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use crate::file_identity::Presence;
 
@@ -45,7 +46,15 @@ pub(super) struct SimilarView {
 type LookAlikeFiles = (Vec<SimilarFile>, std::collections::HashMap<u64, u8>, std::collections::HashSet<u64>);
 
 /// 告知バーの高さ（px）と背景色（青と水色の中間）。
-const BANNER_H: f32 = 22.0;
+const BANNER_H: f32 = 44.0;
+/// 告知バー左端の「通常の一覧に戻る」ボタン（白の角丸）。
+const BACK_PILL_H: f32 = 34.0;
+const BACK_PILL_MARGIN: f32 = 8.0;
+const BACK_PILL_PAD: f32 = 20.0;
+const BACK_ARROW_W: f32 = 18.0;
+const BACK_ARROW_GAP: f32 = 8.0;
+const BACK_PILL_HOVER: egui::Color32 = egui::Color32::from_rgb(255, 233, 168);
+const BACK_PILL_TEXT: egui::Color32 = egui::Color32::from_rgb(29, 36, 48);
 const BANNER_COLOR: egui::Color32 = egui::Color32::from_rgb(40, 150, 215);
 /// 似ている画像ビューの告知バーの色（「？」アイコンと同じ紫）。
 const LOOK_ALIKE_BANNER_COLOR: egui::Color32 = egui::Color32::from_rgb(140, 95, 215);
@@ -56,6 +65,32 @@ fn base_of(files: &[SimilarFile], base_id: Option<u64>) -> Option<&SimilarFile> 
         return None;
     }
     base_id.and_then(|id| files.iter().find(|f| f.id == id)).or_else(|| files.first())
+}
+
+/// 告知バーの見出しの中心X。見えている幅の中央に置き、戻るボタンに重なる狭さのときだけ右へ逃がす。
+fn title_center_x(left: f32, visible_right: f32, pill_right: f32, title_w: f32) -> f32 {
+    ((left + visible_right) / 2.0).max(pill_right + BACK_PILL_MARGIN + title_w / 2.0)
+}
+
+/// 一覧から戻った後の選び直しの基準。後追いの判定で一覧が変わる間も、同じ規則で選び直す。
+pub(super) struct ReturnAnchor {
+    /// 入口にしたファイル。
+    entry: PathBuf,
+    /// 一覧へ入る直前の、元のフォルダの並び。
+    order: Vec<PathBuf>,
+    /// こちらで選んだファイル（None は選択なし）。ここから変わっていたら、ユーザーが動かしたとみなす。
+    placed: Option<PathBuf>,
+}
+
+/// 戻り先で選ぶファイル。入口が見えていれば入口、無ければ元の並びで一個前、前が無ければ後。
+/// どれも見えていなければ None。
+fn pick_return_target<'a>(entry: &Path, order: &'a [PathBuf], visible: &HashSet<&Path>) -> Option<&'a Path> {
+    let at = order.iter().position(|p| p == entry)?;
+    std::iter::once(&order[at])
+        .chain(order[..at].iter().rev())
+        .chain(&order[at + 1..])
+        .map(PathBuf::as_path)
+        .find(|p| visible.contains(p))
 }
 
 /// カードの行どうしの隙間（キー移動のスクロール計算と同じ値）。
@@ -82,6 +117,7 @@ impl NekoviewApp {
         // すでに一覧を開いているときの開き直しでは、最初に保存したモードを残す。
         if self.similar_saved_mode.is_none() {
             self.similar_saved_mode = Some(self.view_mode.mode);
+            self.similar_entry_order = self.archives.clone();
         }
         self.view_mode.mode = view_mode::ViewMode::List;
         self.viewing_similar = Some(SimilarView {
@@ -107,7 +143,7 @@ impl NekoviewApp {
 
     /// 似ている画像ビューに並べるファイル（入口を含む）、入口との類似度、消した組の相手のID。
     /// 照合結果（`sim_matches`）のうち、いまのしきい値を満たす相手。消した組の相手は、「消去済」が入っているときだけ加える。
-    /// 相手のパスはIDのレコードから引く。
+    /// 相手のパスはIDのレコードから引く。実体の無いファイルは、入口も含めて並べない。
     fn look_alike_files(&self, entry_path: &std::path::Path, entry_id: u64) -> Option<LookAlikeFiles> {
         use redb::ReadableDatabase;
         let db = self.spread_db.as_ref()?;
@@ -130,6 +166,11 @@ impl NekoviewApp {
                 dismissed_ids.insert(m.other);
             }
         }
+        drop(tx);
+        drop(guard);
+        // ネットワークドライブは確認せず、あるものとして扱う（不通のとき stat がUIを止めるため）。
+        files.retain(|f| self.network_mount_root_cached(&f.path).is_some() || f.path.exists());
+        dismissed_ids.retain(|id| files.iter().any(|f| f.id == *id));
         Some((files, pcts, dismissed_ids))
     }
 
@@ -142,6 +183,7 @@ impl NekoviewApp {
         let token = self.similar_token;
         if self.similar_saved_mode.is_none() {
             self.similar_saved_mode = Some(self.view_mode.mode);
+            self.similar_entry_order = self.archives.clone();
         }
         self.view_mode.mode = view_mode::ViewMode::List;
         let paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
@@ -201,7 +243,7 @@ impl NekoviewApp {
     /// 類似ファイル一覧を閉じ、入口にしたフォルダの表示に戻す。開いていなければ何もしない。
     pub(super) fn exit_similar_view(&mut self) {
         let Some(view) = self.close_similar_view_state() else { return };
-        self.similar_return = Some(view.entry_path);
+        self.similar_return = Some((view.entry_path, std::mem::take(&mut self.similar_entry_order)));
         self.start_scan();
     }
 
@@ -220,15 +262,86 @@ impl NekoviewApp {
         self.viewing_similar.as_ref().is_some_and(|v| v.entry_path == path)
     }
 
-    /// 一覧から戻った後の再スキャンが済んだとき、入口にしていたファイルを選び直して、その位置までスクロールする。
-    /// 削除済み・別のフォルダへ移った後などで見つからなければ何もしない。
+    /// 移動後の再スキャンが済んだとき、目当てのファイルを選び直して、その位置までスクロールする。
+    /// 類似ファイル一覧から戻ったときは、入口が見えなければ元の並びの近くのファイルを選ぶ（`pick_return_target`）。
+    /// 並びの記録が無い移動（仮想フォルダとの行き来）や別フォルダのファイルは、見つからなければ何もしない。
     pub(super) fn restore_similar_return(&mut self) {
-        let Some(path) = self.similar_return.take() else { return };
+        let Some((path, order)) = self.similar_return.take() else { return };
+        if !order.is_empty() && path.parent() == Some(self.current_dir.as_path()) {
+            self.return_anchor = Some(ReturnAnchor { entry: path, order, placed: None });
+            self.settle_return_anchor();
+            return;
+        }
         let Some(idx) = self.archives.iter().position(|p| *p == path) else { return };
-        let entries = self.grid_entries();
-        let Some(pos) = entries.iter().position(|e| *e == GridEntry::Archive(idx)) else { return };
+        if self.reveal_archive(idx) {
+            self.select_anchor = Some(idx);
+        }
+    }
+
+    /// 戻り先の基準にしたがって、いま見えている一覧から選び直す。選べるものが無ければ、選択なしで先頭へ。
+    fn settle_return_anchor(&mut self) {
+        let Some(mut anchor) = self.return_anchor.take() else { return };
+        let visible: HashSet<&Path> =
+            self.filtered_indices.iter().filter_map(|&i| self.archives.get(i)).map(PathBuf::as_path).collect();
+        let target = pick_return_target(&anchor.entry, &anchor.order, &visible).map(Path::to_path_buf);
+        let idx = target.as_ref().and_then(|t| self.archives.iter().position(|p| p == t));
+        match idx {
+            Some(idx) if self.reveal_archive(idx) => self.select_anchor = Some(idx),
+            _ => {
+                self.selected_archive_index = None;
+                self.selected_archive_meta = None;
+                self.grid_cursor = None;
+                self.select_anchor = None;
+                self.selection_scroll_pending = false;
+                self.explorer_scroll_offset = 0.0;
+            }
+        }
+        anchor.placed = target;
+        self.return_anchor = Some(anchor);
+    }
+
+    /// 後追いの判定（重複先の確認・サムネの照合）で一覧を作り直す処理 `update` を包む。
+    /// 戻った直後の選択をユーザーが動かしていなければ、一覧の変化に合わせて選び直す。
+    pub(super) fn keeping_return_anchor(&mut self, update: impl FnOnce(&mut Self)) {
+        let Some(placed) = self.return_anchor.as_ref().map(|a| a.placed.clone()) else {
+            update(self);
+            return;
+        };
+        let selected = self.selected_archive_index.and_then(|i| self.archives.get(i));
+        if selected != placed.as_ref() || (placed.is_none() && self.grid_cursor.is_some()) {
+            self.return_anchor = None;
+            update(self);
+            return;
+        }
+        let visible = |s: &Self| -> Vec<PathBuf> {
+            s.filtered_indices.iter().filter_map(|&i| s.archives.get(i)).cloned().collect()
+        };
+        let before = visible(self);
+        update(self);
+        if visible(self) != before {
+            self.settle_return_anchor();
+        }
+    }
+
+    /// `idx` 番目のアーカイブにセレクターを置き、次の描画で表示領域の中央へスクロールする。
+    /// 一覧に出ていない（フィルタで隠れた等）ときは何もせず false。
+    pub(super) fn reveal_archive(&mut self, idx: usize) -> bool {
+        if !self.grid_entries().contains(&GridEntry::Archive(idx)) {
+            return false;
+        }
         self.set_grid_cursor(GridEntry::Archive(idx));
-        self.select_anchor = Some(idx);
+        self.selection_scroll_pending = true;
+        true
+    }
+
+    /// `reveal_archive` のスクロールを反映する。表示モードを戻した直後は列数が古いので、
+    /// 描画側が列数を決めた後に呼ぶ。
+    pub(super) fn apply_pending_reveal(&mut self) {
+        if !std::mem::take(&mut self.selection_scroll_pending) {
+            return;
+        }
+        let Some(idx) = self.selected_archive_index else { return };
+        let Some(pos) = self.grid_entries().iter().position(|e| *e == GridEntry::Archive(idx)) else { return };
         let vp = self.explorer_viewport_h;
         self.explorer_scroll_offset = if self.view_mode.mode == view_mode::ViewMode::Card {
             let cell_h = self.config.thumb_size as f32;
@@ -264,20 +377,50 @@ impl NekoviewApp {
     }
 
     /// 類似ファイル一覧であることを示す告知バー（中央ペインの最上部。カードとリストで共通）。
-    pub(super) fn draw_similar_banner(&self, ui: &mut egui::Ui) {
+    /// 左端に「通常の一覧に戻る」ボタンを置く。`covered_w` は右端を覆うタグパネルの幅。
+    pub(super) fn draw_similar_banner(&mut self, ui: &mut egui::Ui, covered_w: f32) {
         if self.viewing_similar.is_none() {
             return;
         }
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), BANNER_H), egui::Sense::hover());
         let look_alike = self.is_look_alike_view();
         ui.painter().rect_filled(rect, 0.0, if look_alike { LOOK_ALIKE_BANNER_COLOR } else { BANNER_COLOR });
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            if look_alike { i18n::t().sim_banner() } else { i18n::t().similar_banner() },
-            egui::FontId::proportional(14.0),
+        // タグパネルは中央ペインの上に浮くので、見えている幅で中央を取る。
+        let visible_right = (rect.right() - covered_w).max(rect.left());
+
+        let t = i18n::t();
+        let label = ui.painter().layout_no_wrap(t.similar_back().to_owned(), egui::FontId::proportional(15.0), BACK_PILL_TEXT);
+        let pill_w = BACK_PILL_PAD * 2.0 + BACK_ARROW_W + BACK_ARROW_GAP + label.size().x;
+        let pill = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + BACK_PILL_MARGIN, rect.center().y - BACK_PILL_H / 2.0),
+            egui::vec2(pill_w, BACK_PILL_H),
+        );
+        let back = ui
+            .interact(pill, ui.id().with("similar_back_pill"), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let fill = if back.hovered() { BACK_PILL_HOVER } else { egui::Color32::WHITE };
+        ui.painter().rect_filled(pill, BACK_PILL_H / 2.0, fill);
+        // 矢印はフォントのグリフに頼らず線で描く。
+        let stroke = egui::Stroke::new(3.0, BACK_PILL_TEXT);
+        let tip = egui::pos2(pill.left() + BACK_PILL_PAD, pill.center().y);
+        ui.painter().line_segment([tip, tip + egui::vec2(BACK_ARROW_W, 0.0)], stroke);
+        ui.painter().line_segment([tip, tip + egui::vec2(7.0, -7.0)], stroke);
+        ui.painter().line_segment([tip, tip + egui::vec2(7.0, 7.0)], stroke);
+        let label_pos = egui::pos2(tip.x + BACK_ARROW_W + BACK_ARROW_GAP, pill.center().y - label.size().y / 2.0);
+        ui.painter().galley(label_pos, label, BACK_PILL_TEXT);
+
+        let title = ui.painter().layout_no_wrap(
+            if look_alike { t.sim_banner() } else { t.similar_banner() }.to_owned(),
+            egui::FontId::proportional(15.0),
             egui::Color32::WHITE,
         );
+        let x = title_center_x(rect.left(), visible_right, pill.right(), title.size().x);
+        let title_pos = egui::pos2(x - title.size().x / 2.0, rect.center().y - title.size().y / 2.0);
+        ui.painter().galley(title_pos, title, egui::Color32::WHITE);
+
+        if back.clicked() {
+            self.exit_similar_view();
+        }
     }
 
     /// 一覧を作り直す（外部でファイルを消した・書き換えた後）。消えたファイルは外れ、結果の古い組は捨てられる。
@@ -556,27 +699,22 @@ impl NekoviewApp {
         })
     }
 
-    /// パス行に出す、戻るボタンと見出し。
+    /// パス行に出す、見出しと操作ボタン（戻るボタンは告知バー側）。
     pub(super) fn draw_similar_header(&mut self, ui: &mut egui::Ui) {
         let t = i18n::t();
-        if ui.button(t.similar_back()).clicked() {
-            self.exit_similar_view();
-            return;
-        }
         let Some(view) = &self.viewing_similar else { return };
         if view.look_alike {
+            let token = view.token;
             let dismissed = view.dismissed_ids.len();
-            let others = self.archives.len().saturating_sub(1).saturating_sub(dismissed);
+            let others =
+                view.files.iter().filter(|f| f.id != view.entry_id && !view.dismissed_ids.contains(&f.id)).count();
             ui.label(if others == 0 { t.sim_view_empty().to_owned() } else { t.sim_view_header(others) });
             if dismissed > 0 {
                 ui.label(egui::RichText::new(t.sim_view_dismissed_count(dismissed)).weak());
             }
             ui.separator();
-            if ui.button(t.similar_refresh()).clicked() {
-                self.rebuild_look_alike();
-            }
             if ui.add_enabled(others > 0, egui::Button::new(t.similar_dismiss_all())).clicked() {
-                self.dismiss_look_alike_pairs();
+                self.similar_dismiss_confirm = Some(token);
             }
             return;
         }
@@ -620,12 +758,48 @@ impl NekoviewApp {
             }
         }
         ui.separator();
-        if ui.button(t.similar_refresh()).clicked() {
-            self.refresh_similar_view();
-        }
         let can_dismiss = self.compare_base().is_some();
         if ui.add_enabled(can_dismiss, egui::Button::new(t.similar_dismiss_all())).clicked() {
-            self.dismiss_similar_markers();
+            self.similar_dismiss_confirm = self.viewing_similar.as_ref().map(|v| v.token);
+        }
+    }
+
+    /// 「この組を正常として消す」の確認ダイアログ。確定するまで何も書かない。
+    /// キャンセル・Esc・外側クリックで閉じる。
+    pub(super) fn draw_similar_dismiss_confirm(&mut self, ctx: &egui::Context) {
+        let Some(token) = self.similar_dismiss_confirm else { return };
+        let Some(look_alike) = self.viewing_similar.as_ref().filter(|v| v.token == token).map(|v| v.look_alike) else {
+            // 一覧が閉じた・作り直された後は、確認ごと取り下げる。
+            self.similar_dismiss_confirm = None;
+            return;
+        };
+        let t = i18n::t();
+        let (mut ok, mut cancel) = (false, false);
+        let modal = self.explorer_modal(ctx, "similar_dismiss_confirm").show(ctx, |ui| {
+            ui.set_width(480.0);
+            ui.heading(t.similar_dismiss_confirm_title());
+            ui.add_space(10.0);
+            ui.add(egui::Label::new(egui::RichText::new(t.similar_dismiss_confirm_no_delete()).strong().size(15.0)).wrap());
+            ui.add_space(8.0);
+            let detail = if look_alike { t.similar_dismiss_confirm_look_alike() } else { t.similar_dismiss_confirm_same() };
+            ui.add(egui::Label::new(detail).wrap());
+            ui.add_space(8.0);
+            ui.add(egui::Label::new(egui::RichText::new(t.similar_dismiss_confirm_undo()).weak()).wrap());
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ok = ui.button(t.similar_dismiss_confirm_ok()).clicked();
+                cancel = ui.button(t.similar_dismiss_confirm_cancel()).clicked();
+            });
+        });
+        if ok {
+            self.similar_dismiss_confirm = None;
+            if look_alike {
+                self.dismiss_look_alike_pairs();
+            } else {
+                self.dismiss_similar_markers();
+            }
+        } else if cancel || modal.should_close() {
+            self.similar_dismiss_confirm = None;
         }
     }
 
@@ -665,6 +839,29 @@ impl NekoviewApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_target_is_the_entry_then_the_previous_then_the_next() {
+        let order: Vec<PathBuf> = ["a", "b", "c", "d"].iter().map(PathBuf::from).collect();
+        let pick = |entry: &str, visible: &[&str]| {
+            let visible: HashSet<&Path> = visible.iter().map(Path::new).collect();
+            pick_return_target(Path::new(entry), &order, &visible).map(|p| p.display().to_string())
+        };
+        assert_eq!(pick("c", &["a", "b", "c", "d"]).as_deref(), Some("c"), "入口が残っていれば入口");
+        assert_eq!(pick("c", &["a", "b", "d"]).as_deref(), Some("b"), "一個前");
+        assert_eq!(pick("c", &["a", "d"]).as_deref(), Some("a"), "一個前も消えていれば、さらに前");
+        assert_eq!(pick("a", &["c", "d"]).as_deref(), Some("c"), "前が無ければ後");
+        assert_eq!(pick("b", &[]), None);
+        assert_eq!(pick("x", &["a"]), None, "元の並びに無い入口");
+    }
+
+    #[test]
+    fn title_center_x_uses_the_visible_width_and_avoids_the_back_button() {
+        // 右端300pxがパネルに覆われた幅1000のバー: 見えている700pxの中央。
+        assert_eq!(title_center_x(0.0, 700.0, 180.0, 100.0), 350.0);
+        // 狭くて戻るボタンに重なるときは、ボタンの右へ逃がす。
+        assert_eq!(title_center_x(0.0, 300.0, 180.0, 100.0), 238.0);
+    }
 
     #[test]
     fn centered_offset_puts_the_item_in_the_middle() {

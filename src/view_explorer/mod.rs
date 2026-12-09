@@ -1061,7 +1061,15 @@ pub struct NekoviewApp {
     /// 前フレームでウィンドウにフォーカスがあったか（復帰の検出用）。
     similar_was_focused: bool,
     /// 類似ファイル一覧から戻った後、再スキャンの完了時に選び直してスクロールするファイル。
-    similar_return: Option<PathBuf>,
+    similar_return: Option<(PathBuf, Vec<PathBuf>)>,
+    /// 類似ファイル一覧へ入る直前の、元のフォルダの並び（戻ったときの選び直しの基準）。
+    similar_entry_order: Vec<PathBuf>,
+    /// 戻った直後の選び直しの基準。ユーザーが選択・フィルタを動かすか、別の読み込みで捨てる。
+    return_anchor: Option<similar_view::ReturnAnchor>,
+    /// 次の描画で、選択中のアーカイブを表示領域の中央へスクロールする。
+    selection_scroll_pending: bool,
+    /// 「この組を正常として消す」の確認中なら、対象の一覧の token。
+    similar_dismiss_confirm: Option<u64>,
     /// お気に入り・検索の横断一覧表示中のマーカー情報 (フルパス -> 所属folder_id一覧)。
     /// ディレクトリ横断のため favorite_states とは別にフルパスキーで持つ。
     cross_view_favorite_markers: HashMap<PathBuf, Vec<u8>>,
@@ -1886,6 +1894,10 @@ impl NekoviewApp {
             similar_saved_mode: None,
             similar_was_focused: true,
             similar_return: None,
+            similar_entry_order: Vec::new(),
+            return_anchor: None,
+            selection_scroll_pending: false,
+            similar_dismiss_confirm: None,
             cross_view_favorite_markers: HashMap::new(),
             saved_archive_settings: HashMap::new(),
             network_unreachable_mounts: HashSet::new(),
