@@ -5019,8 +5019,10 @@ impl ViewerState {
 
         let band_min = clip.min + egui::vec2(0.0, self.menubar_overlay_h);
         let band = egui::Rect::from_min_size(band_min, egui::vec2(clip.width(), Self::TITLE_BAND_H));
+        // Order::Middle: 同じ Order 内では「Area 管理外のレイヤー」がポップアップ(Foreground の Area)より
+        // 後に描かれ上に被るため、Foreground より下げて、ウィンドウ位置メニュー等のポップアップを最前面に保つ。
         let painter = ctx
-            .layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("title_band")))
+            .layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("title_band")))
             .with_clip_rect(band);
         painter.rect_filled(band, 0.0, egui::Color32::from_black_alpha(BAND_ALPHA));
         painter.text(
