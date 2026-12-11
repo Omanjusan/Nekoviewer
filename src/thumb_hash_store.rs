@@ -1,6 +1,7 @@
 //! サムネのdHash（`thumb_hash`）の保存。「似ている画像」マーカーの照合に使う。
 //!
-//! - 表 `thumb_hash_v1`: ファイルID → (世代, サムネの更新日時, ハッシュ)。ID層と同じ共有DBに置く
+//! - 表 `thumb_hash_v1`: ファイルID → (世代, サムネの更新日時, ハッシュ[, 低情報の特徴])。ID層と同じ共有DBに置く。
+//!   低情報の画像（`thumb_low_info`）だけ、行の後ろに特徴を足す（18 → 87 バイト）
 //!   （フォルダをまたいで照合するため。サムネ本体は各フォルダのDBにあるので、そこには置かない）
 //! - サムネが作り直された（更新日時が違う）か、ハッシュの世代が違う行は、次の走査で計算し直す
 //! - ハッシュが作れないサムネ（のっぺり・壊れ）も「作れなかった」行として残し、毎回計算し直さない
@@ -18,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 
 use crate::thumb_hash;
+use crate::thumb_low_info::{self, LowInfo};
 
 const HASH_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("thumb_hash_v1");
 const DISMISSED_TABLE: TableDefinition<(u64, u64), i64> = TableDefinition::new("thumb_similar_dismissed_v2");
@@ -25,7 +27,7 @@ const DISMISSED_TABLE: TableDefinition<(u64, u64), i64> = TableDefinition::new("
 const DISMISSED_TABLE_V1: TableDefinition<(u64, u64), u8> = TableDefinition::new("thumb_similar_dismissed_v1");
 
 /// 1ファイルぶんの保存内容。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HashRow {
     /// `thumb_hash::HASH_VERSION`。
     pub version: u8,
@@ -33,26 +35,41 @@ pub struct HashRow {
     pub thumb_mtime: i64,
     /// ハッシュ。作れなかったサムネは None。
     pub hash: Option<u64>,
+    /// 低情報の画像の特徴。通常の画像・ハッシュを作れなかったサムネは None。
+    /// 全件をメモリに持つ表で使うので、通常の行が大きくならないよう Box にする。
+    pub low: Option<Box<LowInfo>>,
 }
 
+/// 低情報の特徴を持たない行のバイト数。
+const BASE_LEN: usize = 18;
+
 impl HashRow {
-    fn encode(&self) -> [u8; 18] {
-        let mut out = [0_u8; 18];
+    fn encode(&self) -> Vec<u8> {
+        let mut out = vec![0_u8; BASE_LEN];
         out[0] = self.version;
         out[1..9].copy_from_slice(&self.thumb_mtime.to_le_bytes());
         out[9..17].copy_from_slice(&self.hash.unwrap_or(0).to_le_bytes());
         out[17] = u8::from(self.hash.is_some());
+        if let Some(low) = &self.low {
+            out.extend_from_slice(&low.encode());
+        }
         out
     }
 
     fn decode(bytes: &[u8]) -> Option<Self> {
-        let bytes: &[u8; 18] = bytes.try_into().ok()?;
+        let (base, rest) = bytes.split_at_checked(BASE_LEN)?;
+        let low = match rest.len() {
+            0 => None,
+            thumb_low_info::ENCODED_LEN => Some(Box::new(LowInfo::decode(rest)?)),
+            _ => return None,
+        };
+        let bytes: &[u8; BASE_LEN] = base.try_into().ok()?;
         let hash = match bytes[17] {
             0 => None,
             1 => Some(u64::from_le_bytes(bytes[9..17].try_into().ok()?)),
             _ => return None,
         };
-        Some(Self { version: bytes[0], thumb_mtime: i64::from_le_bytes(bytes[1..9].try_into().ok()?), hash })
+        Some(Self { version: bytes[0], thumb_mtime: i64::from_le_bytes(bytes[1..9].try_into().ok()?), hash, low })
     }
 
     /// このサムネ（更新日時）に対して、今の世代で計算済みか。
@@ -244,15 +261,15 @@ pub fn hash_files(
         let Some((thumb_mtime, jpeg)) = read_thumb(name) else { continue };
         // 計測ログ（NEKO_SIMHASH_LOG 指定時だけ）。計算済みのファイルも1回ずつ書く。
         crate::thumb_hash_probe::log_image(rec.id, &jpeg);
-        let current = match known {
-            Some(rows) => rows.get(&rec.id).copied(),
-            None => get(db, rec.id),
+        let is_current = match known {
+            Some(rows) => rows.get(&rec.id).is_some_and(|row| row.is_current(thumb_mtime)),
+            None => get(db, rec.id).is_some_and(|row| row.is_current(thumb_mtime)),
         };
-        if current.is_some_and(|row| row.is_current(thumb_mtime)) {
+        if is_current {
             continue;
         }
-        let hash = thumb_hash::dhash_from_image_bytes(&jpeg);
-        pending.push((rec.id, HashRow { version: thumb_hash::HASH_VERSION, thumb_mtime, hash }));
+        let (hash, low) = thumb_low_info::analyze_image_bytes(&jpeg);
+        pending.push((rec.id, HashRow { version: thumb_hash::HASH_VERSION, thumb_mtime, hash, low }));
         // 計測: 1件ぶん（サムネ読み出し＋dHash）。DB操作（索引引き・書き込み）は別に積む。
         crate::perf_fixture::item(crate::perf_fixture::Stage::ThumbHash, item_started.elapsed());
         crate::perf_fixture::lock_wait(crate::perf_fixture::Stage::ThumbHash, lookup_time);
@@ -329,13 +346,46 @@ mod tests {
     }
 
     #[test]
+    fn row_with_low_info_round_trips_and_a_wrong_length_is_rejected() {
+        let low = LowInfo { bbox: Some([1, 2, 3, 4]), bits: [5, 6, 7, 8], mask: [9, 10, 11, 12] };
+        let row = HashRow { version: 2, thumb_mtime: 99, hash: Some(3), low: Some(Box::new(low)) };
+        let bytes = row.encode();
+        assert_eq!(bytes.len(), BASE_LEN + thumb_low_info::ENCODED_LEN);
+        assert_eq!(HashRow::decode(&bytes), Some(row));
+        assert_eq!(HashRow::decode(&bytes[..BASE_LEN + 5]), None, "low info cut short");
+    }
+
+    #[test]
+    fn a_low_info_thumbnail_gets_its_features_and_a_busy_one_does_not() {
+        let t = TempRoot::new("lowinfo");
+        let db = open_spread_db(&t.0).unwrap();
+        let (logo_id, busy_id) = (register(&db, &t.0, "logo.zip", 1), register(&db, &t.0, "busy.zip", 2));
+        let (w, h) = (200_u32, 280_u32);
+        let encode = |f: &dyn Fn(u32, u32) -> u8| {
+            let img = image::GrayImage::from_fn(w, h, |x, y| image::Luma([f(x, y)]));
+            let mut out = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+                .encode(img.as_raw(), w, h, image::ExtendedColorType::L8)
+                .unwrap();
+            out
+        };
+        // 黒地の中央に縞模様の小さなロゴ／全面に大きなブロック模様。
+        let logo = encode(&|x, y| if (80..120).contains(&x) && (120..160).contains(&y) { if (x / 5) % 2 == 0 { 230 } else { 40 } } else { 0 });
+        let busy = encode(&|x, y| (((x / 25) * 37 + (y / 35) * 91) % 256) as u8);
+        let store = thumbs(&[("logo.zip", 1, logo), ("busy.zip", 1, busy)]);
+        assert_eq!(run(&db, &t.0, &["logo.zip", "busy.zip"], &store), 2);
+        assert!(get(&db, logo_id).unwrap().low.is_some_and(|l| l.bbox.is_some()));
+        assert_eq!(get(&db, busy_id).unwrap().low, None);
+    }
+
+    #[test]
     fn row_round_trips_and_rejects_corrupt_bytes() {
         for hash in [Some(0xDEAD_BEEF_0123_4567), Some(0), None] {
-            let row = HashRow { version: 1, thumb_mtime: -42, hash };
+            let row = HashRow { version: 1, thumb_mtime: -42, hash, low: None };
             assert_eq!(HashRow::decode(&row.encode()), Some(row));
         }
         assert_eq!(HashRow::decode(&[0; 17]), None, "length");
-        let mut bad = HashRow { version: 1, thumb_mtime: 1, hash: Some(1) }.encode();
+        let mut bad = HashRow { version: 1, thumb_mtime: 1, hash: Some(1), low: None }.encode();
         bad[17] = 7;
         assert_eq!(HashRow::decode(&bad), None, "flag");
     }
@@ -389,7 +439,7 @@ mod tests {
         let t = TempRoot::new("version");
         let db = open_spread_db(&t.0).unwrap();
         let id = register(&db, &t.0, "a.zip", 1);
-        assert!(put_all(&db, &[(id, HashRow { version: thumb_hash::HASH_VERSION + 1, thumb_mtime: 100, hash: Some(5) })]));
+        assert!(put_all(&db, &[(id, HashRow { version: thumb_hash::HASH_VERSION + 1, thumb_mtime: 100, hash: Some(5), low: None })]));
         assert_eq!(run(&db, &t.0, &["a.zip"], &thumbs(&[("a.zip", 100, jpeg(1))])), 1);
         assert_eq!(get(&db, id).unwrap().version, thumb_hash::HASH_VERSION);
     }

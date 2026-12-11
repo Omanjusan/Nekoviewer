@@ -6,7 +6,8 @@
 //! 類似度(%)は 1 − ハミング距離/64。UIのしきい値（70〜100%）は `max_distance_for_pct` で距離に直す。
 
 /// ハッシュの世代。計算方法を変えたら上げる（保存済みの値は世代が違えば捨てて作り直す）。
-pub const HASH_VERSION: u8 = 1;
+/// 2: 低情報画像の特徴（`thumb_low_info`）を行に足した。
+pub const HASH_VERSION: u8 = 2;
 
 /// ハッシュのビット数（= 距離の最大値）。
 pub const HASH_BITS: u32 = 64;

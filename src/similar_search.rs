@@ -18,6 +18,7 @@ use redb::{Database, ReadableDatabase};
 use crate::file_identity::{self, FileStatus};
 use crate::thumb_hash::{self, HASH_VERSION};
 use crate::thumb_hash_store::{self, HashRow};
+use crate::thumb_low_info::{self, LowInfo};
 use crate::thumb_similar::SimilarMatch;
 
 /// 1ファイルあたりに返す相手の上限（近い順）。
@@ -28,6 +29,8 @@ pub struct SimilarTable {
     /// 現在の版のハッシュを持つ（ID, ハッシュ）。照合の相手の全体。
     hashes: Vec<(u64, u64)>,
     by_id: HashMap<u64, u64>,
+    /// 低情報の画像の特徴（低情報の画像だけ）。組の確かめ直し（`thumb_low_info::pair_allowed`）に使う。
+    low: HashMap<u64, LowInfo>,
     /// 「正常として消した」ペア（小さいID, 大きいID）。
     dismissed: HashSet<(u64, u64)>,
 }
@@ -41,8 +44,13 @@ impl SimilarTable {
             .filter_map(|(&id, r)| r.hash.map(|h| (id, h)))
             .collect();
         hashes.sort_unstable();
-        let by_id = hashes.iter().copied().collect();
-        Self { hashes, by_id, dismissed }
+        let by_id: HashMap<u64, u64> = hashes.iter().copied().collect();
+        let low = rows
+            .iter()
+            .filter(|(id, _)| by_id.contains_key(id))
+            .filter_map(|(&id, r)| r.low.as_deref().map(|l| (id, *l)))
+            .collect();
+        Self { hashes, by_id, low, dismissed }
     }
 
     /// DB から全件読む（重いので、専用スレッドで呼ぶ）。
@@ -60,17 +68,18 @@ impl SimilarTable {
         self.by_id.get(&id).copied()
     }
 
-    /// `subject` のハッシュに対して、距離が `max_distance` 以下の相手（自分自身を除く）を、近い順（同じ距離なら小さいID）で
+    /// `subject` のハッシュに対して、距離が `max_distance` 以下で、低情報の判定も通る相手（自分自身を除く）を、近い順（同じ距離なら小さいID）で
     /// 最大 `limit` 件。総当たり。
     pub fn nearest(&self, subject: u64, max_distance: u32, limit: usize) -> Vec<(u64, u8)> {
         let Some(shash) = self.hash_of(subject) else { return Vec::new() };
+        let slow = self.low.get(&subject);
         let mut found: Vec<(u64, u8)> = Vec::new();
         for &(oid, ohash) in &self.hashes {
             if oid == subject {
                 continue;
             }
             let d = thumb_hash::distance(shash, ohash);
-            if d <= max_distance {
+            if d <= max_distance && thumb_low_info::pair_allowed(slow, self.low.get(&oid), &thumb_low_info::PARAMS) {
                 found.push((oid, d as u8));
                 // 偶然の相手が大量にあっても溜め込まないよう、時々近い順に刈る。
                 if found.len() >= limit.saturating_mul(8).max(64) {
@@ -153,7 +162,24 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     fn rows(items: &[(u64, Option<u64>, u8)]) -> HashMap<u64, HashRow> {
-        items.iter().map(|&(id, hash, version)| (id, HashRow { version, thumb_mtime: 0, hash })).collect()
+        items.iter().map(|&(id, hash, version)| (id, HashRow { version, thumb_mtime: 0, hash, low: None })).collect()
+    }
+
+    /// 低情報の画像の特徴（テスト用）。`bits` だけ変えると別の絵になる。
+    fn logo(bits: u64) -> LowInfo {
+        LowInfo { bbox: Some([90, 90, 160, 160]), bits: [bits; 4], mask: [u64::MAX; 4] }
+    }
+
+    #[test]
+    fn nearest_skips_partners_rejected_by_the_low_info_check() {
+        let mut r = rows(&[(1, Some(0), HASH_VERSION), (2, Some(0), HASH_VERSION), (3, Some(0), HASH_VERSION), (4, Some(0), HASH_VERSION)]);
+        r.get_mut(&1).unwrap().low = Some(Box::new(logo(0x0F0F)));
+        r.get_mut(&2).unwrap().low = Some(Box::new(logo(0x0F0F)));
+        r.get_mut(&3).unwrap().low = Some(Box::new(logo(!0x0F0F)));
+        // 4 は通常の画像。
+        let t = SimilarTable::from_rows(&r, HashSet::new());
+        assert_eq!(t.nearest(1, 0, 20), vec![(2, 0)], "同じロゴだけ");
+        assert_eq!(t.nearest(4, 0, 20), Vec::<(u64, u8)>::new(), "通常の画像の相手に低情報の画像は来ない");
     }
 
     fn table(items: &[(u64, u64)]) -> SimilarTable {
@@ -222,7 +248,7 @@ mod tests {
             make_file(&root, name, *seed, 3000 + i * 11);
             let rec = file_identity::ensure_record(&db, &root, name).unwrap();
             ids.push(rec.id);
-            put.push((rec.id, HashRow { version: HASH_VERSION, thumb_mtime: 0, hash: Some(*hash) }));
+            put.push((rec.id, HashRow { version: HASH_VERSION, thumb_mtime: 0, hash: Some(*hash), low: None }));
         }
         assert!(thumb_hash_store::put_all(&db, &put));
         let t = SimilarTable::load(&db);
@@ -265,9 +291,9 @@ mod tests {
         let y = file_identity::ensure_record(&db, &root, "y.png").unwrap();
         assert!(x.fp.is_some() && x.fp == xc.fp, "前提: コピーはFPが一致（Some）");
         let put = vec![
-            (x.id, HashRow { version: HASH_VERSION, thumb_mtime: 0, hash: Some(0) }),
-            (xc.id, HashRow { version: HASH_VERSION, thumb_mtime: 0, hash: Some(1) }),
-            (y.id, HashRow { version: HASH_VERSION, thumb_mtime: 0, hash: Some(0b11) }),
+            (x.id, HashRow { version: HASH_VERSION, thumb_mtime: 0, hash: Some(0), low: None }),
+            (xc.id, HashRow { version: HASH_VERSION, thumb_mtime: 0, hash: Some(1), low: None }),
+            (y.id, HashRow { version: HASH_VERSION, thumb_mtime: 0, hash: Some(0b11), low: None }),
         ];
         assert!(thumb_hash_store::put_all(&db, &put));
         let t = SimilarTable::load(&db);

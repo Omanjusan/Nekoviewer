@@ -3,6 +3,7 @@
 //! - 相手は、これまでに開いてハッシュが保存されたファイル全て（`thumb_hash_store`）。同じフォルダ内の相手も含む
 //! - 距離が `max_distance_for_pct(MIN_PCT)` 以下の組を、距離付きで返す。UIのしきい値（70〜100%）での絞り込みは
 //!   表示側が行う（スライダーを動かしても照合し直さない）。件数の上限はない
+//! - 低情報の画像（白地・黒地に小さなロゴだけ、白紙など）を含む組は、`thumb_low_info::pair_allowed` で確かめ直し、通らなければ除く
 //! - 除く相手: FPが一致するファイル（重複マーカーの担当）、
 //!   消失・オフラインのファイル（現存する相手だけを根拠にする）、自分と同じパスの古い記録
 //! - 「正常として消した」ペアは除かず、`dismissed` の旗をつけて残す。「？」を出す・並べる・絞り込む通常の判定は
@@ -185,8 +186,10 @@ pub fn match_names(
             continue;
         }
         let is_dismissed = dismissed.contains(&thumb_hash_store::pair(sid, oid));
-        // 計測ログ（NEKO_SIMHASH_LOG 指定時だけ）。
-        crate::thumb_hash_probe::log_pair(sid, oid, distance, is_dismissed);
+        let low = |id: u64| rows.get(&id).and_then(|r| r.low.as_deref());
+        let low_ok = crate::thumb_low_info::pair_allowed(low(sid), low(oid), &crate::thumb_low_info::PARAMS);
+        // 計測ログ（NEKO_SIMHASH_LOG 指定時だけ）。低情報の判定で落ちる組も、判定の結果つきで書く。
+        crate::thumb_hash_probe::log_pair(sid, oid, distance, is_dismissed, low_ok);
         if distance <= crate::thumb_hash_probe::PARTNER_MAX_DISTANCE {
             crate::thumb_hash_probe::log_image_with(oid, || {
                 let path = file_identity::path_of_key(&other.path_key);
@@ -194,6 +197,9 @@ pub fn match_names(
                 let thumb_db = crate::cache::resolve_parent_db(&path)?;
                 crate::neko_dir::read_thumb_unchecked(&thumb_db, name).map(|(_, jpeg)| jpeg)
             });
+        }
+        if !low_ok {
+            continue;
         }
         out.entry(name_of[&sid].to_owned()).or_default().push(SimilarMatch { other: oid, distance, dismissed: is_dismissed });
     }
@@ -274,6 +280,7 @@ mod tests {
     use super::*;
     use crate::spread_state::open_spread_db;
     use crate::thumb_hash_store::{HashRow, put_all};
+    use crate::thumb_low_info::LowInfo;
 
     struct TempRoot(PathBuf);
 
@@ -308,7 +315,16 @@ mod tests {
     }
 
     fn set_hash(db: &Arc<Mutex<Database>>, id: u64, hash: Option<u64>) {
-        assert!(put_all(db, &[(id, HashRow { version: HASH_VERSION, thumb_mtime: 1, hash })]));
+        set_row(db, id, hash, None);
+    }
+
+    fn set_row(db: &Arc<Mutex<Database>>, id: u64, hash: Option<u64>, low: Option<LowInfo>) {
+        assert!(put_all(db, &[(id, HashRow { version: HASH_VERSION, thumb_mtime: 1, hash, low: low.map(Box::new) })]));
+    }
+
+    /// 低情報の画像の特徴（テスト用）。`bits` だけ変えると別の絵になる。
+    fn logo(bits: u64) -> LowInfo {
+        LowInfo { bbox: Some([90, 90, 160, 160]), bits: [bits; 4], mask: [u64::MAX; 4] }
     }
 
     /// 下位 `bits` ビットだけが違うハッシュ（基準 0 からの距離が `bits`）。
@@ -365,6 +381,27 @@ mod tests {
     }
 
     #[test]
+    fn low_info_pairs_are_checked_again_even_with_the_same_dhash() {
+        let t = TempRoot::new("lowinfo");
+        let db = open_spread_db(&t.0).unwrap();
+        let ids: Vec<u64> = (0..6).map(|i| register(&db, &t.0, &format!("{i}.zip"), i as u8)).collect();
+        let blank = LowInfo { bbox: None, bits: [0; 4], mask: [0; 4] };
+        // 全員 dHash は同じ（距離0）。低情報の特徴だけが違う。
+        set_row(&db, ids[0], Some(7), Some(logo(0x0F0F)));
+        set_row(&db, ids[1], Some(7), Some(logo(0x0F0F))); // 0 と同じロゴ
+        set_row(&db, ids[2], Some(7), None); // 通常の画像
+        set_row(&db, ids[3], Some(7), Some(logo(!0x0F0F))); // 別のロゴ
+        set_row(&db, ids[4], Some(7), Some(blank)); // 白紙
+        set_row(&db, ids[5], Some(7), Some(blank)); // 白紙
+        let got = run(&db, &t.0, &["0.zip", "1.zip", "2.zip", "3.zip", "4.zip", "5.zip"]);
+        let partners = |name: &str| got.get(name).map(|m| m.iter().map(|m| m.other).collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!(partners("0.zip"), vec![ids[1]], "同じロゴだけが残る");
+        assert_eq!(partners("2.zip"), Vec::<u64>::new(), "通常の画像と低情報の画像は別物");
+        assert_eq!(partners("3.zip"), Vec::<u64>::new(), "別のロゴは別物");
+        assert_eq!(partners("4.zip"), Vec::<u64>::new(), "白紙どうしは別物");
+    }
+
+    #[test]
     fn a_file_in_another_folder_is_a_partner_but_is_not_reported_itself() {
         let t = TempRoot::new("cross");
         let db = open_spread_db(&t.0).unwrap();
@@ -416,7 +453,7 @@ mod tests {
         let db = open_spread_db(&t.0).unwrap();
         let (a, b) = (register(&db, &t.0, "a.zip", 1), register(&db, &t.0, "b.zip", 2));
         set_hash(&db, a, Some(0));
-        assert!(put_all(&db, &[(b, HashRow { version: HASH_VERSION + 1, thumb_mtime: 1, hash: Some(0) })]));
+        assert!(put_all(&db, &[(b, HashRow { version: HASH_VERSION + 1, thumb_mtime: 1, hash: Some(0), low: None })]));
         assert!(run(&db, &t.0, &["a.zip", "b.zip"]).is_empty());
     }
 

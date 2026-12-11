@@ -130,6 +130,16 @@ pub fn classify_gray(width: usize, height: usize, gray: &[u8], p: &Params) -> Op
     Some(LowInfo { bbox: Some([norm(x0, width), norm(y0, height), norm(x1, width), norm(y1, height)]), bits, mask })
 }
 
+/// サムネ（JPEG などの画像バイト列）から、dHash と低情報の特徴をまとめて求める（デコードは1回）。
+/// デコードできない・のっぺりしていれば dHash は None で、そのときは低情報の判定もしない（照合に出ないため）。
+pub fn analyze_image_bytes(bytes: &[u8]) -> (Option<u64>, Option<Box<LowInfo>>) {
+    let Ok(img) = image::load_from_memory(bytes) else { return (None, None) };
+    let gray = img.into_luma8();
+    let (w, h) = (gray.width() as usize, gray.height() as usize);
+    let Some(hash) = thumb_hash::dhash_from_gray(w, h, gray.as_raw()) else { return (None, None) };
+    (Some(hash), classify_gray(w, h, gray.as_raw(), &PARAMS).map(Box::new))
+}
+
 /// dHash の照合で残った組を、低情報の観点で通してよいか。`None` は通常の画像。
 pub fn pair_allowed(a: Option<&LowInfo>, b: Option<&LowInfo>, p: &Params) -> bool {
     match (a, b) {

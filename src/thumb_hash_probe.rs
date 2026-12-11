@@ -6,7 +6,8 @@
 //! 出力は TSV（追記）。行の種類は先頭の列で分ける。
 //! - `IMG`: 画像（サムネ）ごとの指標。1プロセスにつき1IDで1回。ハッシュ計算の走査でサムネを読んだときに書く。
 //!   距離が `PARTNER_MAX_DISTANCE` 以下の組の相手は、相手のフォルダのサムネDB（既存のものだけ・読み取り専用）から読んで書く
-//! - `PAIR`: 照合で残った組（FP一致・消失・同じパスは除いた後）。1プロセスにつき1組で1回
+//! - `PAIR`: 照合で残った組（FP一致・消失・同じパスは除いた後）。1プロセスにつき1組で1回。
+//!   `low_ok` が 0 の組は低情報の判定で落ちた組（「？」には出ない）
 //!
 //! 格子（9×8・17×16・中身の切り出し17×16）はセルの平均輝度をそのまま16進で書く。
 //! マスクの基準などは、ログを読む側で後から自由に変えて試せるようにするため。
@@ -21,7 +22,7 @@ use crate::thumb_hash;
 /// 出力先を指定する環境変数。
 pub const ENV_VAR: &str = "NEKO_SIMHASH_LOG";
 /// ログの形式の世代。列を変えたら上げる。
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 
 /// 中身（背景でない画素）とみなす、背景輝度との差。
 const CONTENT_DIFF: u8 = 32;
@@ -50,7 +51,7 @@ fn header() -> String {
     format!(
         "#simhash-probe v{FORMAT_VERSION}\n#IMG\tid\tw\th\tdhash\tcell_lo\tcell_hi\tluma_mean\tluma_std\tcb_std\tcr_std\
          \tdom_ratio\teff_bins\tbg_luma\tbg_border_ratio\tcontent_ratio\tbbox_x0\tbbox_y0\tbbox_x1\tbbox_y1\
-         \tgrid9x8\tgrid17x16\tcrop17x16\n#PAIR\tid_a\tid_b\tdistance\tdismissed"
+         \tgrid9x8\tgrid17x16\tcrop17x16\n#PAIR\tid_a\tid_b\tdistance\tdismissed\tlow_ok"
     )
 }
 
@@ -99,13 +100,14 @@ pub fn log_image_with(id: u64, read: impl FnOnce() -> Option<Vec<u8>>) {
 pub const PARTNER_MAX_DISTANCE: u8 = 9;
 
 /// 照合で残った組を `PAIR` 行として書く。無効・記録済みなら何もしない。
-pub fn log_pair(a: u64, b: u64, distance: u8, dismissed: bool) {
+/// `low_ok` は低情報の判定（`thumb_low_info::pair_allowed`）を通ったか（false の組は「？」に出ない）。
+pub fn log_pair(a: u64, b: u64, distance: u8, dismissed: bool, low_ok: bool) {
     let Some(p) = probe() else { return };
     let key = (a.min(b), a.max(b));
     if !p.seen_pairs.lock().map(|mut s| s.insert(key)).unwrap_or(false) {
         return;
     }
-    write_line(p, &format!("PAIR\t{}\t{}\t{distance}\t{}", key.0, key.1, u8::from(dismissed)));
+    write_line(p, &format!("PAIR\t{}\t{}\t{distance}\t{}\t{}", key.0, key.1, u8::from(dismissed), u8::from(low_ok)));
 }
 
 /// RGB（行優先、`w * h * 3` バイト）から `IMG` 行を作る。小さすぎれば None。
