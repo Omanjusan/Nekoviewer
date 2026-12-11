@@ -8,7 +8,8 @@
 //! 帯の高さはユーザーが決めた値で固定する（選び終えたら縮めておける。ただし0にはしない＝選ぶ手段を残す）。
 //! 境界は `nekoviewer.state` の `explorer_detail_layout`（`左の比,右上の比,帯の高さpx,メタの比`、帯の高さが空なら既定）に保存する。
 //!
-//! 右下のメタ・タグ・原文は実データ（P2）。左のページ画像と右上の内部サムネは、P3・P4で置き換えるまでダミー。
+//! 右下のメタ・タグ・原文（P2）、右上の内部サムネと左の大きい画像（P3。detail_pages.rs）は実データ。
+//! 内部サムネ・大きい画像は zip/cbz のみ（7z・tar はP7まで未対応の表示）。
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -16,6 +17,7 @@ use std::sync::mpsc;
 use crate::fs::archive::meta::{self, DetailMeta, ZipBundle};
 use crate::tag_meta::JsonMeta;
 use super::detail_window::PaneBody;
+use super::detail_pages::{self, DetailPages, PageEntry, PageList};
 
 use super::*;
 use super::panels::{format_mtime, humanize_size};
@@ -37,10 +39,6 @@ const TOP_RANGE: (f32, f32) = (0.15, 0.85);
 const META_RATIO_DEFAULT: f32 = 0.58;
 const META_RANGE: (f32, f32) = (0.25, 0.8);
 
-/// フェーズ0のダミー: 内部のページ数。
-const MOCK_PAGES: usize = 40;
-/// フェーズ0のダミー: しおりのページ（1始まり）。
-const MOCK_BOOKMARK: usize = 1;
 
 pub(super) struct DetailModeState {
     /// 左ペインの幅（中央部の幅に対する比）。
@@ -55,13 +53,24 @@ pub(super) struct DetailModeState {
     meta: Option<MetaLoad>,
     /// 帯を中央へ寄せ済みの選択。選択が変わったら寄せ直す。
     centered_for: Option<usize>,
-    /// セレクターのページ（1始まり）と、それが属するアーカイブ。アーカイブが変わるとしおりへ戻す。
+    /// セレクターの位置（ページ一覧での添字）と、それが属するアーカイブ。アーカイブが変わると先頭へ戻す。
     selector: Option<(PathBuf, usize)>,
+    /// 内部サムネ・大きい画像（初めて詳細を出したときに作る）。
+    pages: Option<DetailPages>,
+}
+
+/// 描画に使うページ一覧の状態（`PageList` から取り出した複製）。
+enum PagesView {
+    /// 7z・tar（P7まで）。
+    Unsupported,
+    Loading,
+    Failed,
+    Ready(std::sync::Arc<Vec<PageEntry>>),
 }
 
 impl Default for DetailModeState {
     fn default() -> Self {
-        Self { left_ratio: LEFT_RATIO_DEFAULT, top_ratio: TOP_RATIO_DEFAULT, strip_h: None, meta_ratio: META_RATIO_DEFAULT, meta: None, centered_for: None, selector: None }
+        Self { left_ratio: LEFT_RATIO_DEFAULT, top_ratio: TOP_RATIO_DEFAULT, strip_h: None, meta_ratio: META_RATIO_DEFAULT, meta: None, centered_for: None, selector: None, pages: None }
     }
 }
 
@@ -123,15 +132,9 @@ fn split_panes(area: egui::Rect, left_ratio: f32, top_ratio: f32) -> PaneRects {
     PaneRects { left, split_v, right_top, split_h, right_bottom }
 }
 
-/// ダミーのページの色（ページごとに少しずつ変える）。
-fn mock_page_color(page: usize) -> egui::Color32 {
-    let g = 55 + ((page * 37) % 50) as u8;
-    egui::Color32::from_rgb(g, g + 8, g + 22)
-}
-
-fn mock_entry_name(page: usize) -> String {
-    format!("{page:03}.jpg")
-}
+/// サムネがまだ無い・作れなかったセルの下地。
+const EMPTY_CELL: egui::Color32 = egui::Color32::from_gray(60);
+const SELECTOR_COLOR: egui::Color32 = egui::Color32::from_rgb(50, 120, 230);
 
 impl NekoviewApp {
     pub(super) fn draw_detail_mode(&mut self, ui: &mut egui::Ui) {
@@ -163,16 +166,46 @@ impl NekoviewApp {
             ui.put(body, egui::Label::new(egui::RichText::new(i18n::t().detail_mode_not_applicable()).weak()));
             return;
         }
-        // アーカイブが変わったら、セレクターをしおりの位置へ戻す（フェーズ0はダミーのしおり）。
+        // アーカイブが変わったら、セレクターを先頭へ戻す（しおりの位置へ寄せるのはP4）。
         if self.detail_mode.selector.as_ref().is_none_or(|(p, _)| *p != path) {
-            self.detail_mode.selector = Some((path.clone(), MOCK_BOOKMARK));
+            self.detail_mode.selector = Some((path.clone(), 0));
+        }
+
+        let mut pages = self.detail_mode.pages.take()
+            .unwrap_or_else(|| DetailPages::new(self.config.thumb_filter.to_image_filter(), ui.ctx()));
+        pages.pump(ui.ctx(), &self.detail_keep_window(idx, &path));
+        let view = if meta::detail_supported(&path) {
+            let (saved, default) = self.archive_open_sort(&path);
+            match pages.list(ui.ctx(), &path, saved.or(default)) {
+                PageList::Loading(_) => PagesView::Loading,
+                PageList::Failed => PagesView::Failed,
+                PageList::Ready(list) => PagesView::Ready(list.clone()),
+            }
+        } else {
+            PagesView::Unsupported
+        };
+        if let (PagesView::Ready(list), Some((_, sel))) = (&view, self.detail_mode.selector.as_mut()) {
+            *sel = (*sel).min(list.len().saturating_sub(1));
         }
 
         let panes = split_panes(body, self.detail_mode.left_ratio, self.detail_mode.top_ratio);
         self.draw_detail_splitters(ui, &panes, body);
-        self.draw_detail_left(ui, panes.left);
-        self.draw_detail_pages(ui, panes.right_top, &path);
+        self.draw_detail_left(ui, panes.left, &path, &view, &mut pages);
+        self.draw_detail_pages(ui, panes.right_top, &path, &view, &mut pages);
+        self.detail_mode.pages = Some(pages);
         self.draw_detail_meta(ui, panes.right_bottom, &path);
+    }
+
+    /// 内部サムネをメモリに残すアーカイブ: 表示順で選択の前後 `KEEP_NEIGHBORS` 件。
+    fn detail_keep_window(&self, idx: usize, path: &std::path::Path) -> std::collections::HashSet<PathBuf> {
+        let Some(pos) = self.filtered_indices.iter().position(|&i| i == idx) else {
+            return [path.to_path_buf()].into();
+        };
+        let k = detail_pages::KEEP_NEIGHBORS;
+        let lo = pos.saturating_sub(k);
+        let hi = (pos + k).min(self.filtered_indices.len() - 1);
+        let near: Vec<PathBuf> = self.filtered_indices[lo..=hi].iter().map(|&i| self.archives[i].clone()).collect();
+        detail_pages::keep_window(&near, pos - lo, k)
     }
 
     /// 最上段: カード1行の帯。クリック・ダブルクリック・右クリックはカードと同じ処理を通す。
@@ -275,82 +308,129 @@ impl NekoviewApp {
         ui.painter().rect_filled(rect, 0.0, color);
     }
 
-    /// 左ペイン: セレクターのページを大きく（フェーズ0はダミーの矩形）。
-    fn draw_detail_left(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
-        let page = self.detail_mode.selector.as_ref().map_or(1, |(_, p)| *p);
+    /// 一覧が出せないとき（読み込み中・未対応・読めない）の一言。
+    fn pages_message(view: &PagesView) -> Option<&'static str> {
+        let t = i18n::t();
+        match view {
+            PagesView::Loading => Some(t.detail_loading()),
+            PagesView::Unsupported => Some(t.detail_mode_pages_unsupported()),
+            PagesView::Failed => Some(t.detail_mode_pages_failed()),
+            PagesView::Ready(list) if list.is_empty() => Some(t.detail_mode_pages_failed()),
+            PagesView::Ready(_) => None,
+        }
+    }
+
+    /// 左ペイン: セレクターのページを、ペインの大きさでデコードして出す。届くまではサムネを引き伸ばして出す。
+    fn draw_detail_left(&mut self, ui: &mut egui::Ui, rect: egui::Rect, path: &std::path::Path, view: &PagesView, pages: &mut DetailPages) {
         let footer_h = 22.0;
         let area = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() - footer_h)).shrink(14.0);
-        let page_rect = fit_rect_contain(area, egui::vec2(7.0, 10.0));
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(page_rect, 3.0, mock_page_color(page));
-        painter.text(page_rect.center(), egui::Align2::CENTER_CENTER, format!("p.{page}"), egui::FontId::proportional(40.0), egui::Color32::from_white_alpha(220));
         let footer = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - footer_h), rect.max);
+        let painter = ui.painter_at(rect);
         painter.hline(footer.x_range(), footer.top(), ui.visuals().widgets.noninteractive.bg_stroke);
+        let weak = ui.visuals().weak_text_color();
+        if let Some(msg) = Self::pages_message(view) {
+            painter.text(area.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(14.0), weak);
+            return;
+        }
+        let PagesView::Ready(list) = view else { return };
+        let sel = self.detail_mode.selector.as_ref().map_or(0, |(_, s)| *s).min(list.len() - 1);
+        let page = &list[sel];
+        let edge = detail_pages::quantize_edge(area.width().max(area.height()) * ui.ctx().pixels_per_point());
+        let (big, failed) = pages.big(path, page, edge);
+        let tex = big.cloned().or_else(|| pages.thumb(path, page.original_index).flatten().cloned());
+        match tex {
+            Some(tex) => {
+                let img = fit_rect_contain(area, tex.size_vec2());
+                painter.image(tex.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+            }
+            None => {
+                let img = fit_rect_contain(area, egui::vec2(7.0, 10.0));
+                painter.rect_filled(img, 3.0, EMPTY_CELL);
+                let mark = if failed { "×" } else { i18n::t().detail_loading() };
+                painter.text(img.center(), egui::Align2::CENTER_CENTER, mark, egui::FontId::proportional(16.0), weak);
+            }
+        }
         painter.text(
             egui::pos2(footer.left() + 10.0, footer.center().y),
             egui::Align2::LEFT_CENTER,
-            format!("{page} / {MOCK_PAGES}    {}", mock_entry_name(page)),
+            format!("{} / {}    {}", sel + 1, list.len(), page.display_name),
             egui::FontId::proportional(12.0),
-            ui.visuals().weak_text_color(),
+            weak,
         );
     }
 
-    /// 右上ペイン: アーカイブ内サムネの格子（フェーズ0はダミー）。大きさはカードのサムネ設定に従う。
-    /// クリック=セレクター、ダブルクリック=そのページから開く（モックはトーストだけ）。
-    fn draw_detail_pages(&mut self, ui: &mut egui::Ui, rect: egui::Rect, path: &std::path::Path) {
+    /// 右上ペイン: アーカイブ内サムネの格子。大きさはカードのサムネ設定に従う。見えているセルだけ要求する。
+    /// クリック=セレクター、ダブルクリック=そのページから開く（P4まではトーストだけ）。
+    fn draw_detail_pages(&mut self, ui: &mut egui::Ui, rect: egui::Rect, path: &std::path::Path, view: &PagesView, pages: &mut DetailPages) {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(8.0, 4.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+        child.set_clip_rect(rect);
         let ui = &mut child;
-        ui.horizontal(|ui| {
-            ui.label(i18n::t().detail_mode_pages_header(MOCK_PAGES));
-            ui.label(egui::RichText::new(format!("■ {} p.{MOCK_BOOKMARK}", i18n::t().detail_mode_bookmark())).color(egui::Color32::from_rgb(232, 163, 61)));
-        });
+        if let Some(msg) = Self::pages_message(view) {
+            ui.weak(msg);
+            return;
+        }
+        let PagesView::Ready(list) = view else { return };
+        ui.label(i18n::t().detail_mode_pages_header(list.len()));
         let cell_h = self.config.thumb_size as f32;
         let cell_w = (cell_h / std::f32::consts::SQRT_2).round();
         let label_h = 16.0;
         let gap = 8.0;
         let cols = (((ui.available_width() + gap) / (cell_w + gap)).floor() as usize).max(1);
-        let selector = self.detail_mode.selector.as_ref().map_or(1, |(_, p)| *p);
+        let selector = self.detail_mode.selector.as_ref().map_or(0, |(_, s)| *s);
+        let letterbox = if ui.visuals().dark_mode { egui::Color32::BLACK } else { egui::Color32::WHITE };
         let mut picked: Option<usize> = None;
         let mut opened: Option<usize> = None;
+        let mut wanted: Vec<(usize, String)> = Vec::new();
         egui::ScrollArea::vertical()
             .id_salt(("detail_pages", path))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Grid::new("detail_pages_grid").num_columns(cols).spacing([gap, gap]).show(ui, |ui| {
-                    for page in 1..=MOCK_PAGES {
+                    for (pos, page) in list.iter().enumerate() {
                         let (cell, response) = ui.allocate_exact_size(egui::vec2(cell_w, cell_h + label_h), egui::Sense::click());
                         if ui.is_rect_visible(cell) {
                             let img = egui::Rect::from_min_size(cell.min, egui::vec2(cell_w, cell_h));
                             let painter = ui.painter();
-                            painter.rect_filled(img, 2.0, mock_page_color(page));
-                            let mut label = page.to_string();
-                            if page == MOCK_BOOKMARK {
-                                label = format!("{label}  {}", i18n::t().detail_mode_bookmark());
-                                painter.rect_stroke(img, 2.0, egui::Stroke::new(2.0, egui::Color32::from_rgb(232, 163, 61)), egui::StrokeKind::Inside);
+                            match pages.thumb(path, page.original_index) {
+                                Some(Some(tex)) => {
+                                    painter.rect_filled(img, 2.0, letterbox);
+                                    let fit = fit_rect_contain(img, tex.size_vec2());
+                                    painter.image(tex.id(), fit, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                                }
+                                Some(None) => {
+                                    painter.rect_filled(img, 2.0, EMPTY_CELL);
+                                    painter.text(img.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(18.0), ui.visuals().weak_text_color());
+                                }
+                                None => {
+                                    painter.rect_filled(img, 2.0, EMPTY_CELL);
+                                    wanted.push((page.original_index, page.entry_name.clone()));
+                                }
                             }
-                            if page == selector {
-                                painter.rect_stroke(img.expand(2.0), 3.0, egui::Stroke::new(2.5, egui::Color32::from_rgb(50, 120, 230)), egui::StrokeKind::Outside);
+                            if pos == selector {
+                                painter.rect_stroke(img.expand(2.0), 3.0, egui::Stroke::new(2.5, SELECTOR_COLOR), egui::StrokeKind::Outside);
                             }
-                            painter.text(egui::pos2(cell.left() + 2.0, img.bottom() + 2.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(11.0), ui.visuals().weak_text_color());
+                            painter.text(egui::pos2(cell.left() + 2.0, img.bottom() + 2.0), egui::Align2::LEFT_TOP, (pos + 1).to_string(), egui::FontId::proportional(11.0), ui.visuals().weak_text_color());
+                            response.clone().on_hover_text(&page.display_name);
                         }
                         if response.double_clicked() {
-                            opened = Some(page);
+                            opened = Some(pos);
                         } else if response.clicked() {
-                            picked = Some(page);
+                            picked = Some(pos);
                         }
-                        if page % cols == 0 {
+                        if (pos + 1) % cols == 0 {
                             ui.end_row();
                         }
                     }
                 });
             });
-        if let Some(page) = picked.or(opened)
-            && let Some((_, p)) = self.detail_mode.selector.as_mut()
+        pages.request_thumbs(path, &wanted, self.config.thumb_size);
+        if let Some(pos) = picked.or(opened)
+            && let Some((_, s)) = self.detail_mode.selector.as_mut()
         {
-            *p = page;
+            *s = pos;
         }
-        if let Some(page) = opened {
-            self.set_toast(i18n::t().detail_mode_open_page_mock(&mock_entry_name(page)));
+        if let Some(pos) = opened {
+            self.set_toast(i18n::t().detail_mode_open_page_mock(&list[pos].display_name));
         }
     }
 

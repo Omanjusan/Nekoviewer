@@ -1171,6 +1171,26 @@ impl NekoviewApp {
         crate::spread_state::write_bookmark_position(&db, &archive_dir, filename, &entry_name, archive_mtime);
     }
 
+    /// アーカイブを開くときのソート: (保存済み, 設定の既定)。保存済みがあればそちらを使う。
+    /// ビューアーを開くときと、詳細モードの内部サムネの並び（ビューアーと同じ順にする）で共有する。
+    pub(super) fn archive_open_sort(
+        &self,
+        path: &std::path::Path,
+    ) -> (Option<(crate::types::ReaderSortKey, bool)>, Option<(crate::types::ReaderSortKey, bool)>) {
+        let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let archive_dir = path.parent().unwrap_or(&self.current_dir);
+        let saved = if archive_dir == self.current_dir {
+            self.archive_sort_states.get(filename).copied()
+        } else {
+            self.spread_db.as_ref().and_then(|db| crate::spread_state::read_archive_sort(db, archive_dir, filename))
+        };
+        let default = {
+            let cfg = self.viewer_cfg.lock().unwrap();
+            cfg.default_sort_key.map(|key| (key, cfg.default_sort_ascending))
+        };
+        (saved, default)
+    }
+
     /// ビューアを開く（ページキャッシュクリア・ファイルキャッシュ投入・フォーカス要求を一括処理）
     pub(super) fn open_viewer(&mut self, mut state: ViewerState) {
         // 虫眼鏡モードは、ビューアーを閉じる・別のファイルへ移ると解除する（同一アーカイブ内の
@@ -1188,26 +1208,14 @@ impl NekoviewApp {
         self.failed_loads.retain(|key| key.archive_path != path);
         let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let archive_dir = path.parent().unwrap_or(&self.current_dir);
-        let saved_sort = if archive_dir == self.current_dir {
-            self.archive_sort_states.get(filename).copied()
-        } else {
-            self.spread_db.as_ref().and_then(|db| {
-                crate::spread_state::read_archive_sort(db, archive_dir, filename)
-            })
-        };
+        let (saved_sort, default_sort) = self.archive_open_sort(&path);
         if let Some((key, ascending)) = saved_sort {
             state.restore_saved_sort(key, ascending);
             state.set_saved_sort(Some((key, ascending)));
-        } else {
+        } else if let Some((key, ascending)) = default_sort {
             // 保存済みが無いときだけ、設定の既定ソート（指定がある場合）を使う。
             // 保存はONにならない（saved_sortはNoneのまま）。指定なしなら従来どおり名前・昇順。
-            let default_sort = {
-                let cfg = self.viewer_cfg.lock().unwrap();
-                cfg.default_sort_key.map(|key| (key, cfg.default_sort_ascending))
-            };
-            if let Some((key, ascending)) = default_sort {
-                state.restore_saved_sort(key, ascending);
-            }
+            state.restore_saved_sort(key, ascending);
         }
         let saved_spread = if archive_dir == self.current_dir {
             self.spread_states.get(filename).copied()

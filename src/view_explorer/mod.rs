@@ -1608,6 +1608,7 @@ pub struct NekoviewApp {
 
 mod archive_info_cache;
 mod detail_mode;
+mod detail_pages;
 mod tag_scan;
 mod tag_scan_perf;
 mod tag_confirm;

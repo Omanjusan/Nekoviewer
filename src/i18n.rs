@@ -2704,12 +2704,21 @@ impl Lang {
         }
     }
 
-    /// 詳細モード: しおりのページの印。
-    pub fn detail_mode_bookmark(self) -> &'static str {
+    /// 詳細モード: 7z・tar の内部サムネ（まだ作らない）。
+    pub fn detail_mode_pages_unsupported(self) -> &'static str {
         match self {
-            Lang::Japanese => "しおり",
-            Lang::English  => "Bookmark",
-            Lang::Chinese  => "书签",
+            Lang::Japanese => "7z・tar の内部サムネは未対応",
+            Lang::English  => "Page thumbnails of 7z / tar are not supported yet",
+            Lang::Chinese  => "暂不支持 7z / tar 的内页缩略图",
+        }
+    }
+
+    /// 詳細モード: ページ一覧を作れなかった（開けない・画像が無い）。
+    pub fn detail_mode_pages_failed(self) -> &'static str {
+        match self {
+            Lang::Japanese => "ページを読めない",
+            Lang::English  => "Could not read the pages",
+            Lang::Chinese  => "无法读取页面",
         }
     }
 
