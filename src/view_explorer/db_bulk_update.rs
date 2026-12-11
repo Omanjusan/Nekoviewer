@@ -121,7 +121,23 @@ pub(super) struct BulkEnv {
     pub spread_db: Arc<Mutex<Database>>,
     /// サムネの引っ越し（移動・改名の検出時）に使う。
     pub cache_root: PathBuf,
+    /// 現設定のサムネの長辺とリサイズフィルタ。
+    pub thumb_edge: u32,
+    pub thumb_filter: crate::config::ResizeFilter,
     pub versions: StampVersions,
+}
+
+impl BulkEnv {
+    /// 版は現設定から作る。
+    pub(super) fn new(
+        spread_db: Arc<Mutex<Database>>,
+        cache_root: PathBuf,
+        thumb_edge: u32,
+        thumb_filter: crate::config::ResizeFilter,
+    ) -> Self {
+        let versions = StampVersions::current(thumb_edge, thumb_filter.thumbnail_cache_id());
+        Self { spread_db, cache_root, thumb_edge, thumb_filter, versions }
+    }
 }
 
 /// フォルダ1件の結末。
@@ -149,6 +165,10 @@ pub(super) struct FolderOutcome {
     pub id_pending_created: usize,
     /// 書き込み中の疑いで後回しにしたファイル数（この項目はスタンプを書かない）。
     pub id_unstable: usize,
+    /// サムネを作った件数。
+    pub thumb_generated: usize,
+    /// サムネを作れなかった件数（読めない・壊れている等）。
+    pub thumb_failed: usize,
     /// 判定データを書いた件数。
     pub hash_written: usize,
     /// ページ数・詳細列を書いた件数。
@@ -163,6 +183,8 @@ impl FolderOutcome {
             stamped_skips: Vec::new(),
             id_pending_created: 0,
             id_unstable: 0,
+            thumb_generated: 0,
+            thumb_failed: 0,
             hash_written: 0,
             meta_written: 0,
         }
@@ -249,6 +271,8 @@ fn update_open_folder(
         }
     };
     let all: Vec<PathBuf> = archives.iter().chain(raw.iter()).cloned().collect();
+    let raw_set: std::collections::HashSet<&PathBuf> = raw.iter().collect();
+    let mut id_unstable: Vec<PathBuf> = Vec::new();
 
     if items.id {
         if stamped(Step::Id) {
@@ -275,10 +299,46 @@ fn update_open_folder(
             if outcome.unstable.is_empty() {
                 stamp(Step::Id);
             }
+            id_unstable = outcome.unstable;
         }
     }
 
-    // サムネ（Step::Thumb）は P1b で組み込む。
+    if items.thumb {
+        if stamped(Step::Thumb) {
+            out.stamped_skips.push(Step::Thumb);
+        } else {
+            let total = all.len();
+            progress(Step::Thumb, 0, total);
+            for (i, path) in all.iter().enumerate() {
+                if !keep_going() {
+                    out.status = FolderStatus::Aborted;
+                    return out;
+                }
+                // ID解決を後回しにしたファイルは作らない（移動したファイルのサムネを引っ越せるよう、解決を待つ。表示側の「検証中」と同じ）。
+                if !id_unstable.contains(path) {
+                    let selection = file_name_of(path)
+                        .and_then(|name| crate::spread_state::read_thumbnail_selection(&env.spread_db, dir, &name));
+                    match crate::cache::generate_thumb_into_db(
+                        cache_db,
+                        path,
+                        raw_set.contains(path),
+                        selection,
+                        env.thumb_edge,
+                        env.thumb_filter,
+                    ) {
+                        crate::cache::ThumbSyncOutcome::Generated => out.thumb_generated += 1,
+                        crate::cache::ThumbSyncOutcome::Failed => out.thumb_failed += 1,
+                        crate::cache::ThumbSyncOutcome::AlreadyCurrent | crate::cache::ThumbSyncOutcome::Busy => {}
+                    }
+                }
+                progress(Step::Thumb, i + 1, total);
+            }
+            // 後回しにしたファイルが残っていれば、次回また見る。
+            if id_unstable.is_empty() {
+                stamp(Step::Thumb);
+            }
+        }
+    }
 
     if items.hash {
         if stamped(Step::Hash) {
@@ -387,6 +447,10 @@ mod tests {
         z.finish().unwrap();
     }
 
+    fn env_for(spread_db: Arc<Mutex<Database>>, cache_root: PathBuf) -> BulkEnv {
+        BulkEnv::new(spread_db, cache_root, 64, crate::config::ResizeFilter::Triangle)
+    }
+
     fn spread_db(dir: &Path) -> Arc<Mutex<Database>> {
         Arc::new(Mutex::new(Database::create(dir.join("spread.redb")).unwrap()))
     }
@@ -436,11 +500,7 @@ mod tests {
     #[test]
     fn unreachable_folder_is_reported() {
         let root = tmp("unreach");
-        let env = BulkEnv {
-            spread_db: spread_db(&root.0),
-            cache_root: root.0.join("cache"),
-            versions: StampVersions::current(256, 2),
-        };
+        let env = env_for(spread_db(&root.0), root.0.join("cache"));
         let folder = DbFolder { neko_dir: root.0.join("cache/x"), source_dir: root.0.join("gone") };
         let out = update_folder(&env, &folder, BulkItems::ALL, &|| true, &mut |_, _, _| {});
         assert_eq!(out.status, FolderStatus::Unreachable);
@@ -456,7 +516,7 @@ mod tests {
         let nd = crate::neko_dir::neko_dir_for_root(&src, &cache_root);
         drop(crate::neko_dir::open_cache_db(&nd, &src).unwrap());
         crate::neko_dir::release_cache_db_if_unused(&nd);
-        let env = BulkEnv { spread_db: spread_db(&root.0), cache_root: cache_root.clone(), versions: StampVersions::current(256, 2) };
+        let env = env_for(spread_db(&root.0), cache_root.clone());
         let folder = DbFolder { neko_dir: nd.clone(), source_dir: src.clone() };
         let items = BulkItems { id: false, thumb: false, hash: false, meta: true };
 
@@ -498,7 +558,7 @@ mod tests {
             write_zip(&src.join(n));
         }
         let nd = crate::neko_dir::neko_dir_for_root(&src, &cache_root);
-        let env = BulkEnv { spread_db: spread_db(&root.0), cache_root: cache_root.clone(), versions: StampVersions::current(256, 2) };
+        let env = env_for(spread_db(&root.0), cache_root.clone());
         let folder = DbFolder { neko_dir: nd.clone(), source_dir: src.clone() };
         let items = BulkItems { id: false, thumb: false, hash: false, meta: true };
 
@@ -528,7 +588,7 @@ mod tests {
         std::fs::File::options().write(true).open(src.join("a.zip")).unwrap().set_modified(old).unwrap();
         let nd = crate::neko_dir::neko_dir_for_root(&src, &cache_root);
         let spread = spread_db(&root.0);
-        let env = BulkEnv { spread_db: spread.clone(), cache_root: cache_root.clone(), versions: StampVersions::current(256, 2) };
+        let env = env_for(spread.clone(), cache_root.clone());
         let folder = DbFolder { neko_dir: nd.clone(), source_dir: src.clone() };
         let items = BulkItems { id: true, thumb: false, hash: false, meta: false };
 
@@ -540,5 +600,73 @@ mod tests {
 
         let out = update_folder(&env, &folder, items, &|| true, &mut |_, _, _| {});
         assert_eq!(out.stamped_skips, vec![Step::Id]);
+    }
+
+    /// mtimeを過去にする（ID解決の「書き込み中」判定を避ける）。
+    fn age(path: &Path) {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+    }
+
+    #[test]
+    fn thumb_and_hash_steps_generate_then_stamp() {
+        let root = tmp("thumb");
+        let cache_root = root.0.join("cache");
+        let src = root.0.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        for n in ["a.zip", "b.zip"] {
+            write_zip(&src.join(n));
+            age(&src.join(n));
+        }
+        let nd = crate::neko_dir::neko_dir_for_root(&src, &cache_root);
+        let spread = spread_db(&root.0);
+        let env = env_for(spread.clone(), cache_root.clone());
+        let folder = DbFolder { neko_dir: nd.clone(), source_dir: src.clone() };
+        // 判定データだけ選んでも、前提のIDとサムネが走る。
+        let items = BulkItems { id: false, thumb: false, hash: true, meta: false };
+
+        let mut steps = Vec::new();
+        let out = update_folder(&env, &folder, items, &|| true, &mut |s, _, _| {
+            if steps.last() != Some(&s) {
+                steps.push(s);
+            }
+        });
+        assert_eq!(out.status, FolderStatus::Done);
+        assert_eq!(steps, vec![Step::Id, Step::Thumb, Step::Hash]);
+        assert_eq!((out.thumb_generated, out.thumb_failed), (2, 0));
+        assert_eq!(out.hash_written, 2);
+        let db = crate::neko_dir::open_cache_db(&nd, &src).unwrap();
+        assert!(!crate::neko_dir::thumbnail_needs_regeneration(&db, "a.zip", env.thumb_edge, env.thumb_filter.thumbnail_cache_id()));
+        drop(db);
+        crate::neko_dir::release_cache_db_if_unused(&nd);
+
+        // 2回目: 全部スタンプで飛ぶ。
+        let out = update_folder(&env, &folder, items, &|| true, &mut |_, _, _| {});
+        assert_eq!(out.stamped_skips, vec![Step::Id, Step::Thumb, Step::Hash]);
+
+        // サムネの設定が変わると、サムネを作り直す（IDはスタンプで飛ぶ）。判定データは見直すが、元ファイルが同じなら
+        // 有効のまま（`thumb_hash_store` は元ファイルのmtimeで鮮度を見る）なので書かない。
+        let env2 = BulkEnv::new(spread.clone(), cache_root.clone(), 96, crate::config::ResizeFilter::Triangle);
+        let out = update_folder(&env2, &folder, items, &|| true, &mut |_, _, _| {});
+        assert_eq!(out.stamped_skips, vec![Step::Id]);
+        assert_eq!(out.thumb_generated, 2);
+        assert_eq!(out.hash_written, 0);
+    }
+
+    #[test]
+    fn broken_archive_counts_as_thumb_failure() {
+        let root = tmp("broken");
+        let cache_root = root.0.join("cache");
+        let src = root.0.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("bad.zip"), b"not a zip").unwrap();
+        age(&src.join("bad.zip"));
+        let nd = crate::neko_dir::neko_dir_for_root(&src, &cache_root);
+        let env = env_for(spread_db(&root.0), cache_root.clone());
+        let folder = DbFolder { neko_dir: nd, source_dir: src };
+        let items = BulkItems { id: false, thumb: true, hash: false, meta: false };
+        let out = update_folder(&env, &folder, items, &|| true, &mut |_, _, _| {});
+        assert_eq!(out.status, FolderStatus::Done);
+        assert_eq!((out.thumb_generated, out.thumb_failed), (0, 1));
     }
 }

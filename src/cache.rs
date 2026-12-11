@@ -2493,6 +2493,69 @@ fn probe_cached_thumb(req: &ThumbRequest) -> Option<(image::RgbaImage, i64)> {
     Some((rgba, stored_mtime))
 }
 
+/// `generate_thumb_into_db` の結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThumbSyncOutcome {
+    /// 作ってDBに保存した。
+    Generated,
+    /// 現設定のサムネが既にある（作らなかった）。
+    AlreadyCurrent,
+    /// ほかが生成中で、権利を取れなかった（作らなかった）。
+    Busy,
+    /// 読めない・壊れている等で作れなかった。
+    Failed,
+}
+
+/// 1件のサムネを、呼んだスレッドで同期に作ってDBへ保存する（「DBを一括更新」用）。
+/// 生成そのものは表示用のワーカーと同じ `generate_thumb` を通し、状態の記録も同じ claim → finish / fail で行う
+/// （表示中フォルダのワーカーと同時に動いても、トークンで上書きを防ぐ）。テクスチャにはしない。
+pub(crate) fn generate_thumb_into_db(
+    db: &Arc<Mutex<redb::Database>>,
+    path: &std::path::Path,
+    is_raw_file: bool,
+    thumbnail_selection: Option<crate::spread_state::ThumbnailSelection>,
+    requested_edge: u32,
+    requested_filter: crate::config::ResizeFilter,
+) -> ThumbSyncOutcome {
+    let Some(filename) = path.file_name().and_then(|n| n.to_str()) else { return ThumbSyncOutcome::Failed };
+    let filter_id = requested_filter.thumbnail_cache_id();
+    if !crate::neko_dir::thumbnail_needs_regeneration(db, filename, requested_edge, filter_id) {
+        return ThumbSyncOutcome::AlreadyCurrent;
+    }
+    let source_mtime = crate::neko_dir::file_mtime(path);
+    if source_mtime == 0 {
+        return ThumbSyncOutcome::Failed;
+    }
+    let desired_source = thumbnail_selection.as_ref().map(thumbnail_selection_cache_key).unwrap_or_default();
+    let Some(token) = crate::neko_dir::claim_thumbnail_generation(
+        db,
+        filename,
+        source_mtime,
+        requested_edge,
+        filter_id,
+        &desired_source,
+    ) else {
+        return ThumbSyncOutcome::Busy;
+    };
+    let req = ThumbRequest {
+        archive_path: path.to_path_buf(),
+        db: Some(Arc::clone(db)),
+        is_raw_file,
+        thumbnail_selection,
+        requested_edge,
+        requested_filter,
+        generation_token: Some(token),
+        session_id: 0,
+        is_tag_preview: false,
+    };
+    if generate_thumb(&req).is_some() {
+        ThumbSyncOutcome::Generated
+    } else {
+        crate::neko_dir::fail_thumbnail_generation(db, filename, token);
+        ThumbSyncOutcome::Failed
+    }
+}
+
 /// 元ファイルからサムネを生成してDBへ保存する。失敗時は None を返す（スレッドは死なない）。
 fn generate_thumb(req: &ThumbRequest) -> Option<image::RgbaImage> {
     let filter = req.requested_filter.to_image_filter();
