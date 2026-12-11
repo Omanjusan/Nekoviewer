@@ -1297,6 +1297,8 @@ pub struct NekoviewApp {
     /// タグ編集モードの絞り込み欄が、入力フォーカスを持ったまま描かれた最後のフレーム番号。
     /// タグ検索タブのフィルタ欄と同じ仕組みで、直近ならエクスプローラーのキー操作と毎フレームの入力解除を止める。
     tag_edit_filter_focus_frame: Option<u64>,
+    /// タグ編集モードで折りたたんだカテゴリ（名前）。保存しない。表示するアーカイブが変わると空（全部展開）に戻す。
+    tag_edit_collapsed: std::collections::HashSet<String>,
     /// 単一選択カテゴリで有効値から外れているが、DBには残す休眠タグ（非破壊切替）。
     /// 複数選択へ戻すと`save_tag_manager`で`tag_attr_selected`へ合流する。保存時は
     /// `tag_attr_selected`と一緒に必ず書き戻す。単一カテゴリで別の値を明示選択したときだけ消える。
@@ -2030,6 +2032,7 @@ impl NekoviewApp {
             tag_edit_filter_draft: String::new(),
             tag_edit_filter: String::new(),
             tag_edit_filter_focus_frame: None,
+            tag_edit_collapsed: std::collections::HashSet::new(),
             tag_attr_dormant: Vec::new(),
             tag_binding_path: None,
             tag_preview_high_quality,

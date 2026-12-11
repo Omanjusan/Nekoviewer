@@ -2704,6 +2704,23 @@ impl Lang {
         }
     }
 
+    /// タグ編集モード: カテゴリの展開／折りたたみボタンのホバー。
+    pub fn tag_edit_category_expand(self) -> &'static str {
+        match self {
+            Lang::Japanese => "展開",
+            Lang::English  => "Expand",
+            Lang::Chinese  => "展开",
+        }
+    }
+
+    pub fn tag_edit_category_collapse(self) -> &'static str {
+        match self {
+            Lang::Japanese => "折りたたむ",
+            Lang::English  => "Collapse",
+            Lang::Chinese  => "折叠",
+        }
+    }
+
     /// タグ編集モードの絞り込み: 入力欄の薄い案内・ボタン・該当なし。
     pub fn tag_edit_filter_hint(self) -> &'static str {
         match self {

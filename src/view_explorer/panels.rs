@@ -1145,6 +1145,8 @@ impl NekoviewApp {
         // ファイル選択の切り替えも編集モードOFFのトリガーとして扱う
         // （確定保存＋トグルOFF）。
         self.deactivate_tag_main_edit();
+        // 編集モードのカテゴリの折りたたみは、アーカイブごとに全部展開へ戻す。
+        self.tag_edit_collapsed.clear();
         self.tag_binding_path = Some(path.to_path_buf());
         self.load_tag_binding(path);
     }
@@ -1379,7 +1381,35 @@ impl NekoviewApp {
                         ui.add_space(8.0);
                     }
                     drawn_any = true;
-                    ui.label(egui::RichText::new(cat_name).strong().color(*cat_color));
+                    // 見出しの先頭に展開[+]／折りたたみ[−]。絞り込み中は、当たったものが見えるよう折りたたみを無視する。
+                    let collapsed = filter.is_empty() && self.tag_edit_collapsed.contains(cat_name);
+                    ui.horizontal(|ui| {
+                        let (mark, hint) = if collapsed {
+                            ("+", i18n::t().tag_edit_category_expand())
+                        } else {
+                            ("−", i18n::t().tag_edit_category_collapse())
+                        };
+                        // 幅を固定して、+ と − の切り替えでカテゴリ名が左右にずれないようにする。
+                        let btn = egui::Button::new(mark).small().min_size(egui::vec2(18.0, 0.0));
+                        if ui.add(btn).on_hover_text(hint).clicked() {
+                            if collapsed {
+                                self.tag_edit_collapsed.remove(cat_name);
+                            } else {
+                                self.tag_edit_collapsed.insert(cat_name.clone());
+                            }
+                        }
+                        ui.label(egui::RichText::new(cat_name).strong().color(*cat_color));
+                        if collapsed {
+                            // 畳んでいても、そのカテゴリで選んでいる数は分かるようにする。
+                            let n = elements.iter().filter(|(id, _)| self.tag_attr_selected.contains(id)).count();
+                            if n > 0 {
+                                ui.weak(format!("({n})"));
+                            }
+                        }
+                    });
+                    if collapsed {
+                        continue;
+                    }
                     let full_w = ui.available_width();
                     ui.horizontal_wrapped(|ui| {
                         for (elem_id, elem_name) in shown {
