@@ -128,7 +128,7 @@ pub fn name_matches(pattern_text: &str, filename: &str) -> bool {
     filename.to_lowercase().contains(&text.to_lowercase())
 }
 
-/// パスが対応アーカイブのファイル名サフィックスを持つか。
+/// パスが対応アーカイブ（単体PDFを含む）のファイル名サフィックスを持つか。
 /// `.tar.gz` のような二重拡張子を正しく扱うため `extension()` ではなくファイル名末尾で判定する。
 /// 7z/tar は対応 feature が有効なときのみ列挙対象に含める。
 pub(crate) fn is_archive_path(p: &Path) -> bool {
@@ -140,6 +140,10 @@ pub(crate) fn is_archive_path(p: &Path) -> bool {
     let ends = |s: &str| name.ends_with(s);
 
     if ends(".zip") || ends(".cbz") {
+        return true;
+    }
+    // 単体PDF（ページ列を持つ仮想アーカイブとして開く）。
+    if ends(".pdf") {
         return true;
     }
     #[cfg(feature = "fmt-7z")]

@@ -53,6 +53,10 @@ base64 = "0.22"
 time = { version = "0.3.55", features = ["local-offset"] }
 # TXTページの文字描画（グリフのラスタライズ）用。epaint 経由で既にロック済みの版に合わせる。
 ab_glyph = "0.2"
+# 単体PDFの閲覧用。hayro-syntax（構文・埋め込み画像の取り出し）と描画を含む純Rust実装（unsafe禁止）。
+# 既定featureの embed-fonts（欧文標準14書体の代替・約0.3MB）と embed-cmaps（日本語等の定義済みCMap・約0.5MB）を使う。
+# 埋め込みなしのCJKフォントはシステムのフォントを代わりに使う（同梱しない）。
+hayro = "0.10"
 
 [dev-dependencies]
 

@@ -36,6 +36,8 @@ pub enum ArchiveFormat {
     /// TAR/CBT（raw および gzip 圧縮の tar.gz/tgz）。7z 同様ソリッド扱いで一括展開する。
     #[cfg(feature = "fmt-tar")]
     Tar,
+    /// 単体のPDF。ページ列を持つ仮想アーカイブとして扱う（feature化せず常時）。
+    Pdf,
 }
 
 #[cfg(feature = "fmt-7z")]
@@ -46,6 +48,9 @@ const ZIP_SIGNATURES: [[u8; 4]; 3] = [
     [0x50, 0x4B, 0x05, 0x06], // 空アーカイブ
     [0x50, 0x4B, 0x07, 0x08], // 分割/スパンド
 ];
+/// PDF のヘッダ。仕様上は先頭1024バイト以内にあればよいが、実際は先頭に置かれるものだけを扱い、
+/// 先頭以外にあるものは拡張子による判定に任せる。
+const PDF_SIGNATURE: &[u8; 5] = b"%PDF-";
 /// gzip のマジック（tar.gz/tgz 判定用）
 #[cfg(feature = "fmt-tar")]
 const GZIP_SIGNATURE: [u8; 2] = [0x1F, 0x8B];
@@ -84,6 +89,9 @@ fn detect_by_magic(buf: &[u8]) -> Option<ArchiveFormat> {
     if buf.len() >= 4 && ZIP_SIGNATURES.iter().any(|sig| &buf[..4] == sig) {
         return Some(ArchiveFormat::Zip);
     }
+    if buf.starts_with(PDF_SIGNATURE) {
+        return Some(ArchiveFormat::Pdf);
+    }
     #[cfg(feature = "fmt-tar")]
     {
         // gzip はこのアプリの文脈では tar.gz とみなす（単体 .gz は非対応スコープ）。
@@ -117,8 +125,11 @@ fn name_ends_with_any(path: &Path, suffixes: &[&str]) -> bool {
 }
 
 /// 拡張子からアーカイブ形式を推定する（マジック判定不能時のフォールバック）。
-/// 7z/cb7 → SevenZ、tar系 → Tar、それ以外は Zip とみなす（従来の既定動作）。
+/// 7z/cb7 → SevenZ、tar系 → Tar、pdf → Pdf、それ以外は Zip とみなす（従来の既定動作）。
 fn detect_by_ext(path: &Path) -> ArchiveFormat {
+    if has_pdf_extension(path) {
+        return ArchiveFormat::Pdf;
+    }
     #[cfg(feature = "fmt-7z")]
     if name_ends_with_any(path, &[".7z", ".cb7"]) {
         return ArchiveFormat::SevenZ;
@@ -133,6 +144,11 @@ fn detect_by_ext(path: &Path) -> ArchiveFormat {
     }
     let _ = path;
     ArchiveFormat::Zip
+}
+
+/// 拡張子が .pdf（大文字小文字は区別しない）か。
+pub(crate) fn has_pdf_extension(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }
 
 /// マジックバイト優先、読めない場合のみ拡張子でアーカイブ形式を判定する（キャッシュ無し）。

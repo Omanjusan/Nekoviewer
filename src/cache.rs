@@ -149,6 +149,8 @@ fn open_archive_from_disk(path: &std::path::Path) -> Option<OpenArchive> {
             let map = Arc::new(crate::fs::archive::extract_all_images_tar_path(path));
             Some(OpenArchive::Extracted(map))
         }
+        // PDFのページ取得は描画経路の実装（Step 3）で配線する。それまではページ失敗扱い。
+        crate::fs::archive::ArchiveFormat::Pdf => None,
         crate::fs::archive::ArchiveFormat::Zip => crate::fs::archive::FastZip::open(path)
             .map(OpenArchive::Fast)
             .or_else(|| {
@@ -1942,7 +1944,8 @@ pub fn spawn_file_cache_worker(ctx: egui::Context, max_bytes: usize) -> (mpsc::S
                     let map = crate::fs::archive::extract_all_images_tar_path(&path);
                     Some(FileCacheEntry::Extracted(Arc::new(map)))
                 }
-                crate::fs::archive::ArchiveFormat::Zip => {
+                // PDFも zip と同じく丸ごと読んで保持する（hayro へはコピーなしで渡す）。
+                crate::fs::archive::ArchiveFormat::Zip | crate::fs::archive::ArchiveFormat::Pdf => {
                     read_file_yielding(&path).map(|(bytes, waited)| {
                         yielded = waited;
                         FileCacheEntry::Raw(Arc::from(bytes))

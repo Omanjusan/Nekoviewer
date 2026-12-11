@@ -103,6 +103,8 @@ fn detail_source(path: &std::path::Path) -> DetailSource {
         crate::fs::archive::ArchiveFormat::SevenZ => DetailSource::Solid,
         #[cfg(feature = "fmt-tar")]
         crate::fs::archive::ArchiveFormat::Tar => DetailSource::Solid,
+        // PDFはメタ（詳細テキスト・タグ取得の元）の対象外。
+        crate::fs::archive::ArchiveFormat::Pdf => DetailSource::None,
     }
 }
 

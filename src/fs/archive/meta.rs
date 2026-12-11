@@ -646,7 +646,7 @@ pub fn read_solid_bundle(path: &Path) -> Option<(ZipBundle, ExtractedImages)> {
             super::ArchiveFormat::SevenZ => super::sevenz::for_each_file_7z(path, &mut push),
             #[cfg(feature = "fmt-tar")]
             super::ArchiveFormat::Tar => super::tar::for_each_file_tar(path, &mut push),
-            super::ArchiveFormat::Zip => false,
+            super::ArchiveFormat::Zip | super::ArchiveFormat::Pdf => false,
         }
     };
     if !opened {

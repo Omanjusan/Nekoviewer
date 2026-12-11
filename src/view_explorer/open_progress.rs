@@ -212,7 +212,13 @@ impl super::NekoviewApp {
                 let path = self.pending_open.take().expect("pending_open just polled").path;
                 self.mark_archive_invalid(&path);
                 let name = super::panels::truncate_filename(&path);
-                self.set_toast(crate::i18n::t().invalid_zip(&name));
+                // PDFは、開けなかった理由（暗号化／壊れている）でトーストを分ける。失敗時だけ読み直す。
+                let msg = match archive::pdf::open_failure(&path) {
+                    Some(archive::pdf::PdfOpenError::Encrypted) => pdf_encrypted_unsupported_text(&name),
+                    Some(archive::pdf::PdfOpenError::Invalid) => pdf_invalid_text(&name),
+                    None => crate::i18n::t().invalid_zip(&name),
+                };
+                self.set_toast(msg);
             }
             OpenPollResult::Ready { entries, check, detail, rating } => {
                 let path = self.pending_open.take().expect("pending_open just polled").path;
@@ -343,4 +349,22 @@ impl super::NekoviewApp {
         }
         ctx.request_repaint();
     }
+}
+
+/// 暗号化PDF（パスワードが必要）を開こうとしたときのトースト。
+fn pdf_encrypted_unsupported_text(name: &str) -> String {
+    crate::i18n::render(|lang| match lang {
+        crate::i18n::Lang::Japanese => format!("「{name}」は暗号化PDFです。暗号化PDFは非対応のため表示できません"),
+        crate::i18n::Lang::English => format!("\"{name}\" is an encrypted PDF. Encrypted PDFs are not supported"),
+        crate::i18n::Lang::Chinese => format!("「{name}」是加密PDF。不支持加密PDF，无法显示"),
+    })
+}
+
+/// PDFとして解析できなかったときのトースト。
+fn pdf_invalid_text(name: &str) -> String {
+    crate::i18n::render(|lang| match lang {
+        crate::i18n::Lang::Japanese => format!("「{name}」はPDFとして読み込めませんでした。壊れている可能性があります"),
+        crate::i18n::Lang::English => format!("\"{name}\" could not be read as a PDF. It may be damaged"),
+        crate::i18n::Lang::Chinese => format!("「{name}」无法作为PDF读取，文件可能已损坏"),
+    })
 }

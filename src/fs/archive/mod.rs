@@ -8,6 +8,7 @@ pub mod decode;
 pub mod detect;
 mod folder;
 pub mod meta;
+pub mod pdf;
 pub mod text_page;
 mod progress;
 #[cfg(feature = "fmt-7z")]
@@ -108,8 +109,7 @@ fn average(values: &[usize]) -> Option<usize> {
 }
 
 /// 先読みウィンドウ幅の連続区間で最大となる計上額合計（同時常駐の最悪ケース）。
-/// 全エントリの見積もりが手に入る7z/tar用。読み込み失敗エントリは0として渡す。
-#[cfg(any(feature = "fmt-7z", feature = "fmt-tar"))]
+/// 全エントリの見積もりが手に入る7z/tar/PDF用。読み込み失敗エントリは0として渡す。
 pub(crate) fn worst_window_total(per_entry: &[usize], window: usize) -> usize {
     let window = window.clamp(1, per_entry.len().max(1));
     if per_entry.is_empty() {
@@ -162,7 +162,8 @@ pub fn estimate_file_cache_bytes(path: &Path) -> u64 {
         ArchiveFormat::SevenZ => sevenz::sum_image_entry_sizes_7z(path),
         #[cfg(feature = "fmt-tar")]
         ArchiveFormat::Tar => tar::sum_image_entry_sizes_tar(path),
-        ArchiveFormat::Zip => std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        // PDFも zip と同じく丸ごと `FileCacheEntry::Raw` で保持する。
+        ArchiveFormat::Zip | ArchiveFormat::Pdf => std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
     }
 }
 
@@ -205,6 +206,7 @@ pub fn estimate_archive_memory(
         #[cfg(feature = "fmt-tar")]
         ArchiveFormat::Tar => tar::estimate_archive_memory_tar(path, entries, budget_bytes, ring_bounds, max_decode_edge, file_budget_bytes),
         ArchiveFormat::Zip => ArchiveMemoryCheck::without_payload(zip::estimate_archive_memory_zip(path, entries, budget_bytes, ring_bounds, max_decode_edge)),
+        ArchiveFormat::Pdf => pdf::estimate_archive_memory_pdf(path, entries, budget_bytes, max_decode_edge, file_budget_bytes),
     }
 }
 
@@ -235,6 +237,7 @@ pub fn list_images_with_progress(path: &Path, on_progress: &mut ProgressCallback
         #[cfg(feature = "fmt-tar")]
         ArchiveFormat::Tar => tar::list_images_tar_with_progress(path, on_progress),
         ArchiveFormat::Zip => zip::list_images_zip_with_progress(path, on_progress),
+        ArchiveFormat::Pdf => pdf::list_images_pdf_with_progress(path, on_progress),
     }
 }
 
@@ -263,6 +266,8 @@ pub fn load_first_image(path: &Path) -> Option<image::DynamicImage> {
         ArchiveFormat::SevenZ => sevenz::load_first_image_7z(path),
         #[cfg(feature = "fmt-tar")]
         ArchiveFormat::Tar => tar::load_first_image_tar(path),
+        // サムネイル（1ページ目）は描画経路の実装後に対応する。
+        ArchiveFormat::Pdf => None,
         ArchiveFormat::Zip => {
             // 計測: 順読み（先頭から読む。シーク少なめ）で取れたか、失敗して ZipArchive 経由に落ちたか。
             let t = std::time::Instant::now();
