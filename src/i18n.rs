@@ -2704,6 +2704,35 @@ impl Lang {
         }
     }
 
+    /// 詳細モード: 「詳細モードでの閲覧をしおりに反映させない」チェックボックス。
+    pub fn detail_mode_ignore_bookmark_label(self) -> &'static str {
+        match self {
+            Lang::Japanese => "詳細モードでの閲覧をしおりに反映させない",
+            Lang::English  => "Keep Detail mode browsing off the bookmark",
+            Lang::Chinese  => "详情模式的浏览不反映到书签",
+        }
+    }
+
+    pub fn detail_mode_ignore_bookmark_hint(self) -> &'static str {
+        match self {
+            Lang::Japanese => "しおり保存がONのアーカイブだけに効く設定（全ファイル共通で保存）。\n\
+                              チェックすると、詳細モードではしおりの位置から始めず、先頭ページから表示する（しおりの印は出る）。\n\
+                              詳細モードでの閲覧（セレクターの移動）は、チェックの有無に関係なくしおりを書き換えない。\n\
+                              内部サムネのダブルクリックでビューアーを開いた場合はこの設定の対象外。押したページから開き、\n\
+                              閉じるときにはビューアーの通常の動きどおりしおりが保存される。",
+            Lang::English  => "Applies only to archives with bookmark saving on (one setting for all files).\n\
+                              When checked, Detail mode starts from the first page instead of the bookmark (the bookmark mark is still shown).\n\
+                              Browsing in Detail mode (moving the selector) never changes the bookmark, checked or not.\n\
+                              Opening the viewer by double-clicking a page thumbnail is not affected: it opens at that page,\n\
+                              and the viewer saves the bookmark as usual when it closes.",
+            Lang::Chinese  => "仅对开启了书签保存的档案生效（所有文件共用此设置）。\n\
+                              勾选后，详情模式不从书签位置开始，而是从第一页显示（仍显示书签标记）。\n\
+                              无论是否勾选，详情模式中的浏览（移动选择框）都不会改写书签。\n\
+                              双击内页缩略图打开阅读器时不受此设置影响：从所点的页面打开，\n\
+                              关闭时阅读器照常保存书签。",
+        }
+    }
+
     /// 詳細モード: 7z・tar の内部サムネ（まだ作らない）。
     pub fn detail_mode_pages_unsupported(self) -> &'static str {
         match self {
@@ -2722,12 +2751,12 @@ impl Lang {
         }
     }
 
-    /// 詳細モード: 内部サムネのダブルクリック（フェーズ0のモックではトーストを出すだけ）。
-    pub fn detail_mode_open_page_mock(self, entry: &str) -> String {
+    /// 詳細モード: しおりのページの印。
+    pub fn detail_mode_bookmark(self) -> &'static str {
         match self {
-            Lang::Japanese => format!("（モック）ビューアーを {entry} から開く"),
-            Lang::English  => format!("(Mock) Open the viewer at {entry}"),
-            Lang::Chinese  => format!("（模拟）从 {entry} 打开阅读器"),
+            Lang::Japanese => "しおり",
+            Lang::English  => "Bookmark",
+            Lang::Chinese  => "书签",
         }
     }
 

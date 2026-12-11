@@ -1205,6 +1205,7 @@ impl NekoviewApp {
         self.flush_current_sort_if_changed();
         self.flush_current_bookmark_if_enabled();
         let path = state.archive_path().clone();
+        let open_at = self.open_at_entry.take().filter(|(p, _)| *p == path).map(|(_, entry)| entry);
         self.failed_loads.retain(|key| key.archive_path != path);
         let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let archive_dir = path.parent().unwrap_or(&self.current_dir);
@@ -1237,7 +1238,10 @@ impl NekoviewApp {
         state.set_saved_bookmark_enabled(bookmark.as_ref().is_some_and(|b| b.enabled));
         // last_entry_name が空 = まだ一度も離脱時保存が走っていない（トグルONにしただけ）。
         // この場合は復帰対象なし・失敗でもないので黙って冒頭から始める。
-        if let Some(bookmark) = bookmark.filter(|b| b.enabled && !b.last_entry_name.is_empty()) {
+        // 詳細モードの内部サムネのダブルクリックで開いたときは、押したページをしおりより優先する
+        // （しおりの記録はそのまま。見つからなければ従来どおりしおりへ）。
+        let jumped = open_at.is_some_and(|entry| state.restore_bookmark_position(&entry));
+        if !jumped && let Some(bookmark) = bookmark.filter(|b| b.enabled && !b.last_entry_name.is_empty()) {
             // 保存時と同じ内容か。FPが分かれば内容の一致で、不明なら更新日時の一致で判定する。
             let file_fp = self.spread_db.as_ref()
                 .and_then(|db| crate::file_identity::ensure_record(db, archive_dir, filename))

@@ -6,10 +6,13 @@
 //!
 //! 境界は3本（帯の下・左｜右・右上／右下）。ドラッグで変え、ダブルクリックで既定に戻す。
 //! 帯の高さはユーザーが決めた値で固定する（選び終えたら縮めておける。ただし0にはしない＝選ぶ手段を残す）。
-//! 境界は `nekoviewer.state` の `explorer_detail_layout`（`左の比,右上の比,帯の高さpx,メタの比`、帯の高さが空なら既定）に保存する。
+//! 境界と「しおりに反映させない」は `nekoviewer.state` の `explorer_detail_layout`
+//! （`左の比,右上の比,帯の高さpx,メタの比,しおりに反映させない0|1`、帯の高さが空なら既定）に保存する。
 //!
 //! 右下のメタ・タグ・原文（P2）、右上の内部サムネと左の大きい画像（P3。detail_pages.rs）は実データ。
 //! 内部サムネ・大きい画像は zip/cbz のみ（7z・tar はP7まで未対応の表示）。
+//! セレクターは、ページ一覧が届いたときにしおりの位置から始める（P4）。内部サムネのダブルクリックで、
+//! そのページ（エントリ名で指定）からビューアーを開く。しおりより優先する（`open_at_entry`）。
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -53,10 +56,32 @@ pub(super) struct DetailModeState {
     meta: Option<MetaLoad>,
     /// 帯を中央へ寄せ済みの選択。選択が変わったら寄せ直す。
     centered_for: Option<usize>,
-    /// セレクターの位置（ページ一覧での添字）と、それが属するアーカイブ。アーカイブが変わると先頭へ戻す。
-    selector: Option<(PathBuf, usize)>,
+    /// セレクター（右上の選択ページ）。アーカイブが変わると作り直し、しおりの位置から始める。
+    selector: Option<Selector>,
     /// 内部サムネ・大きい画像（初めて詳細を出したときに作る）。
     pages: Option<DetailPages>,
+    /// 「詳細モードでの閲覧をしおりに反映させない」。ONなら、しおり保存がONのアーカイブでも
+    /// セレクターをしおりの位置から始めない（先頭から。しおりの印は出す）。詳細モードはしおりを書き換えない（ON/OFFに関係なく）。
+    ignore_bookmark: bool,
+}
+
+/// セレクター。ページ一覧が届いたときに1回だけ、しおりの位置へ合わせる（`resolved`）。その後は自由に動かせる。
+struct Selector {
+    path: PathBuf,
+    /// ページ一覧での添字。
+    pos: usize,
+    resolved: bool,
+    /// しおりのページ（一覧での添字）。しおりが無い・無効・見つからなければ None。
+    bookmark: Option<usize>,
+    /// 次の描画で、右上の格子をセレクターの位置までスクロールする。
+    scroll: bool,
+}
+
+/// 一覧が届いたときのセレクターの位置と、しおりの位置（印に使う）。しおりのエントリが一覧に無い、
+/// または「しおりに反映させない」（`ignore`）なら先頭から。
+fn initial_selector(list: &[PageEntry], bookmark: Option<&str>, ignore: bool) -> (usize, Option<usize>) {
+    let bm = bookmark.and_then(|name| list.iter().position(|p| p.entry_name == name));
+    (if ignore { 0 } else { bm.unwrap_or(0) }, bm)
 }
 
 /// 描画に使うページ一覧の状態（`PageList` から取り出した複製）。
@@ -70,15 +95,15 @@ enum PagesView {
 
 impl Default for DetailModeState {
     fn default() -> Self {
-        Self { left_ratio: LEFT_RATIO_DEFAULT, top_ratio: TOP_RATIO_DEFAULT, strip_h: None, meta_ratio: META_RATIO_DEFAULT, meta: None, centered_for: None, selector: None, pages: None }
+        Self { left_ratio: LEFT_RATIO_DEFAULT, top_ratio: TOP_RATIO_DEFAULT, strip_h: None, meta_ratio: META_RATIO_DEFAULT, meta: None, centered_for: None, selector: None, pages: None, ignore_bookmark: false }
     }
 }
 
 impl DetailModeState {
-    /// `左の比,右上の比,帯の高さpx,メタの比`。帯の高さが既定なら空欄。
+    /// `左の比,右上の比,帯の高さpx,メタの比,しおりに反映させない(0|1)`。帯の高さが既定なら空欄。
     pub(super) fn as_state_str(&self) -> String {
         let strip = self.strip_h.map(|h| format!("{}", h.round() as i32)).unwrap_or_default();
-        format!("{:.3},{:.3},{strip},{:.3}", self.left_ratio, self.top_ratio, self.meta_ratio)
+        format!("{:.3},{:.3},{strip},{:.3},{}", self.left_ratio, self.top_ratio, self.meta_ratio, u8::from(self.ignore_bookmark))
     }
 
     /// 欠落・壊れた値は項目ごとに既定へ。範囲外は範囲に収める。
@@ -100,7 +125,8 @@ impl DetailModeState {
             .and_then(|v| v.parse::<f32>().ok())
             .filter(|v| v.is_finite())
             .map_or(META_RATIO_DEFAULT, |v| v.clamp(META_RANGE.0, META_RANGE.1));
-        Self { left_ratio, top_ratio, strip_h, meta_ratio, ..Self::default() }
+        let ignore_bookmark = parts.next() == Some("1");
+        Self { left_ratio, top_ratio, strip_h, meta_ratio, ignore_bookmark, ..Self::default() }
     }
 }
 
@@ -135,6 +161,7 @@ fn split_panes(area: egui::Rect, left_ratio: f32, top_ratio: f32) -> PaneRects {
 /// サムネがまだ無い・作れなかったセルの下地。
 const EMPTY_CELL: egui::Color32 = egui::Color32::from_gray(60);
 const SELECTOR_COLOR: egui::Color32 = egui::Color32::from_rgb(50, 120, 230);
+const BOOKMARK_COLOR: egui::Color32 = egui::Color32::from_rgb(232, 163, 61);
 
 impl NekoviewApp {
     pub(super) fn draw_detail_mode(&mut self, ui: &mut egui::Ui) {
@@ -166,9 +193,8 @@ impl NekoviewApp {
             ui.put(body, egui::Label::new(egui::RichText::new(i18n::t().detail_mode_not_applicable()).weak()));
             return;
         }
-        // アーカイブが変わったら、セレクターを先頭へ戻す（しおりの位置へ寄せるのはP4）。
-        if self.detail_mode.selector.as_ref().is_none_or(|(p, _)| *p != path) {
-            self.detail_mode.selector = Some((path.clone(), 0));
+        if self.detail_mode.selector.as_ref().is_none_or(|s| s.path != path) {
+            self.detail_mode.selector = Some(Selector { path: path.clone(), pos: 0, resolved: false, bookmark: None, scroll: false });
         }
 
         let mut pages = self.detail_mode.pages.take()
@@ -184,8 +210,19 @@ impl NekoviewApp {
         } else {
             PagesView::Unsupported
         };
-        if let (PagesView::Ready(list), Some((_, sel))) = (&view, self.detail_mode.selector.as_mut()) {
-            *sel = (*sel).min(list.len().saturating_sub(1));
+        if let PagesView::Ready(list) = &view {
+            let need = self.detail_mode.selector.as_ref().is_some_and(|s| !s.resolved);
+            let bookmark = if need { self.detail_bookmark_entry(&path) } else { None };
+            let ignore = self.detail_mode.ignore_bookmark;
+            if let Some(sel) = self.detail_mode.selector.as_mut() {
+                if !sel.resolved {
+                    // 一覧が届いた最初の1回だけ、しおりの位置から始める（反映させない設定なら先頭から）。
+                    (sel.pos, sel.bookmark) = initial_selector(list, bookmark.as_deref(), ignore);
+                    sel.resolved = true;
+                    sel.scroll = true;
+                }
+                sel.pos = sel.pos.min(list.len().saturating_sub(1));
+            }
         }
 
         let panes = split_panes(body, self.detail_mode.left_ratio, self.detail_mode.top_ratio);
@@ -194,6 +231,31 @@ impl NekoviewApp {
         self.draw_detail_pages(ui, panes.right_top, &path, &view, &mut pages);
         self.detail_mode.pages = Some(pages);
         self.draw_detail_meta(ui, panes.right_bottom, &path);
+    }
+
+    /// 有効なしおりのエントリ名。ビューアーと同じ判定（FPが分かれば内容、無ければ更新日時の一致）だが、
+    /// 選択を切り替えるたびに走るので、FPはその場で計算せず記録済みの値だけを使う。無効でも記録は消さない（開いたときにビューアーが扱う）。
+    fn detail_bookmark_entry(&self, path: &std::path::Path) -> Option<String> {
+        let db = self.spread_db.as_ref()?;
+        let dir = path.parent()?;
+        let filename = path.file_name()?.to_str()?;
+        let bm = crate::spread_state::read_bookmark(db, dir, filename)
+            .filter(|b| b.enabled && !b.last_entry_name.is_empty())?;
+        let fp = crate::file_identity::lookup(db, &crate::spread_state::make_key(dir, filename)).and_then(|r| r.fp);
+        crate::spread_state::bookmark_matches_file(&bm, fp, crate::neko_dir::file_mtime(path))
+            .then_some(bm.last_entry_name)
+    }
+
+    /// 内部サムネのダブルクリック: そのページ（エントリ名で指定）からビューアーで開く。しおりより優先する。
+    /// 起動の手順・断り（無効なアーカイブ・ネットワーク）は、カードのダブルクリックと同じ。
+    fn detail_open_at(&mut self, path: &std::path::Path, entry_name: &str) {
+        if self.invalid_archives.contains(path) {
+            let name = super::panels::truncate_filename(path);
+            self.set_toast(i18n::t().invalid_zip(&name));
+        } else if self.network_gate(path) {
+            self.open_at_entry = Some((path.to_path_buf(), entry_name.to_owned()));
+            self.start_archive_open(path.to_path_buf());
+        }
     }
 
     /// 内部サムネをメモリに残すアーカイブ: 表示順で選択の前後 `KEEP_NEIGHBORS` 件。
@@ -333,7 +395,7 @@ impl NekoviewApp {
             return;
         }
         let PagesView::Ready(list) = view else { return };
-        let sel = self.detail_mode.selector.as_ref().map_or(0, |(_, s)| *s).min(list.len() - 1);
+        let sel = self.detail_mode.selector.as_ref().map_or(0, |s| s.pos).min(list.len() - 1);
         let page = &list[sel];
         let edge = detail_pages::quantize_edge(area.width().max(area.height()) * ui.ctx().pixels_per_point());
         let (big, failed) = pages.big(path, page, edge);
@@ -370,13 +432,31 @@ impl NekoviewApp {
             return;
         }
         let PagesView::Ready(list) = view else { return };
-        ui.label(i18n::t().detail_mode_pages_header(list.len()));
+        let bookmark = self.detail_mode.selector.as_ref().and_then(|s| s.bookmark);
+        ui.horizontal(|ui| {
+            ui.label(i18n::t().detail_mode_pages_header(list.len()));
+            if let Some(b) = bookmark {
+                ui.label(egui::RichText::new(format!("■ {} p.{}", i18n::t().detail_mode_bookmark(), b + 1)).color(BOOKMARK_COLOR));
+            }
+            let mut ignore = self.detail_mode.ignore_bookmark;
+            let r = ui.checkbox(&mut ignore, i18n::t().detail_mode_ignore_bookmark_label())
+                .on_hover_text(i18n::t().detail_mode_ignore_bookmark_hint());
+            if r.changed() {
+                self.detail_mode.ignore_bookmark = ignore;
+                // 今のアーカイブにも、すぐ当て直す（ONなら先頭へ、OFFならしおりの位置へ）。
+                if let Some(sel) = self.detail_mode.selector.as_mut() {
+                    sel.resolved = false;
+                }
+                self.persist_state();
+            }
+        });
         let cell_h = self.config.thumb_size as f32;
         let cell_w = (cell_h / std::f32::consts::SQRT_2).round();
         let label_h = 16.0;
         let gap = 8.0;
         let cols = (((ui.available_width() + gap) / (cell_w + gap)).floor() as usize).max(1);
-        let selector = self.detail_mode.selector.as_ref().map_or(0, |(_, s)| *s);
+        let selector = self.detail_mode.selector.as_ref().map_or(0, |s| s.pos);
+        let mut scroll_to_selector = self.detail_mode.selector.as_ref().is_some_and(|s| s.scroll);
         let letterbox = if ui.visuals().dark_mode { egui::Color32::BLACK } else { egui::Color32::WHITE };
         let mut picked: Option<usize> = None;
         let mut opened: Option<usize> = None;
@@ -406,11 +486,21 @@ impl NekoviewApp {
                                     wanted.push((page.original_index, page.entry_name.clone()));
                                 }
                             }
+                            let mut label = (pos + 1).to_string();
+                            if bookmark == Some(pos) {
+                                painter.rect_stroke(img, 2.0, egui::Stroke::new(2.0, BOOKMARK_COLOR), egui::StrokeKind::Inside);
+                                label = format!("{label}  {}", i18n::t().detail_mode_bookmark());
+                            }
                             if pos == selector {
                                 painter.rect_stroke(img.expand(2.0), 3.0, egui::Stroke::new(2.5, SELECTOR_COLOR), egui::StrokeKind::Outside);
                             }
-                            painter.text(egui::pos2(cell.left() + 2.0, img.bottom() + 2.0), egui::Align2::LEFT_TOP, (pos + 1).to_string(), egui::FontId::proportional(11.0), ui.visuals().weak_text_color());
+                            painter.text(egui::pos2(cell.left() + 2.0, img.bottom() + 2.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(11.0), ui.visuals().weak_text_color());
                             response.clone().on_hover_text(&page.display_name);
+                        }
+                        if scroll_to_selector && pos == selector {
+                            // しおりの位置へは、流さずにいきなり移る。
+                            ui.scroll_to_rect_animation(cell, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+                            scroll_to_selector = false;
                         }
                         if response.double_clicked() {
                             opened = Some(pos);
@@ -424,13 +514,14 @@ impl NekoviewApp {
                 });
             });
         pages.request_thumbs(path, &wanted, self.config.thumb_size);
-        if let Some(pos) = picked.or(opened)
-            && let Some((_, s)) = self.detail_mode.selector.as_mut()
-        {
-            *s = pos;
+        if let Some(sel) = self.detail_mode.selector.as_mut() {
+            sel.scroll = false;
+            if let Some(pos) = picked.or(opened) {
+                sel.pos = pos;
+            }
         }
         if let Some(pos) = opened {
-            self.set_toast(i18n::t().detail_mode_open_page_mock(&list[pos].display_name));
+            self.detail_open_at(path, &list[pos].entry_name);
         }
     }
 
@@ -698,6 +789,10 @@ mod tests {
         assert_eq!((back.left_ratio, back.top_ratio, back.strip_h, back.meta_ratio), (0.4, 0.6, Some(120.0), 0.5));
         // P1の3項目の保存値も読める（メタの比は既定）
         assert_eq!(DetailModeState::from_state_str("0.4,0.6,120").meta_ratio, META_RATIO_DEFAULT);
+        // 5項目目（しおりに反映させない）。無ければOFF
+        let st = DetailModeState { ignore_bookmark: true, ..Default::default() };
+        assert!(DetailModeState::from_state_str(&st.as_state_str()).ignore_bookmark);
+        assert!(!DetailModeState::from_state_str("0.4,0.6,120,0.5").ignore_bookmark);
     }
 
     #[test]
@@ -773,6 +868,20 @@ mod tests {
         let rows = summary_rows("x.7z", "7Z", None, &d);
         assert_eq!(get(&rows, "source_rating").0, meta::format_source_rating(300));
         assert_eq!(get(&rows, "pages"), (NONE_TEXT, ""));
+    }
+
+    #[test]
+    fn selector_starts_at_the_bookmark_or_the_first_page() {
+        let list: Vec<PageEntry> = ["a/01.jpg", "a/02.jpg", "a/03.jpg"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| PageEntry { entry_name: (*n).into(), display_name: (*n).into(), original_index: i })
+            .collect();
+        assert_eq!(initial_selector(&list, Some("a/03.jpg"), false), (2, Some(2)));
+        assert_eq!(initial_selector(&list, Some("消えた.jpg"), false), (0, None));
+        assert_eq!(initial_selector(&list, None, false), (0, None));
+        // 反映させない設定: 先頭から始めるが、しおりの印の位置は返す
+        assert_eq!(initial_selector(&list, Some("a/03.jpg"), true), (0, Some(2)));
     }
 
     #[test]

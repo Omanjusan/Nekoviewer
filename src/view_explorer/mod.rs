@@ -1189,6 +1189,9 @@ pub struct NekoviewApp {
     /// 中央オーバーレイでプログレスバー＋キャンセルボタンを表示し、
     /// エクスプローラー側の他操作（キーボードショートカット等）を止める。
     pending_open: Option<open_progress::PendingOpen>,
+    /// 次に開くアーカイブを、このエントリのページから開く（詳細モードの内部サムネのダブルクリック）。
+    /// しおりより優先する。`open_viewer` で必ず取り出す（別のアーカイブが開いたら捨てる）。
+    open_at_entry: Option<(PathBuf, String)>,
     /// 開く操作の所要時間の計測メモ（`[perf/open]` ログ用）。
     open_trace: Option<open_progress::OpenTrace>,
     /// 「現フォルダ内タグ情報取得」の走査中のジョブ。
@@ -1974,6 +1977,7 @@ impl NekoviewApp {
             anim_ring_bounds: ring_bounds,
             memory_warning_open: false,
             pending_open: None,
+            open_at_entry: None,
             open_trace: None,
             tag_scan_job: None,
             tag_scan_mode_pending: tag_scan::TagScanMode::Full,
