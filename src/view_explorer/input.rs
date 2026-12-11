@@ -636,6 +636,7 @@ impl NekoviewApp {
         }
         if let Some(target_pos) = move_to
             && self.view_mode.mode != super::view_mode::ViewMode::Card
+            && self.view_mode.mode != super::view_mode::ViewMode::Detail
         {
             // リスト・一覧: 1行1項目。行の高さ・隙間はリストの計算に合わせる（カードのピッチは使わない）。
             let row_h = self.list_metrics().row_h;
@@ -645,7 +646,10 @@ impl NekoviewApp {
                 target_pos,
                 row_h,
             );
-        } else if let Some(target_pos) = move_to {
+        } else if let Some(target_pos) = move_to
+            && self.view_mode.mode == super::view_mode::ViewMode::Card
+        {
+            // 詳細モードはカード帯が自分で選択を中央に寄せるので、ここでは動かさない。
             let row = target_pos / cols;
             let item_top = row as f32 * (cell_h + KEY_GAP);
             let item_bottom = item_top + cell_h;

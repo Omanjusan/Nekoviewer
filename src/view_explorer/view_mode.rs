@@ -19,6 +19,8 @@ pub(crate) enum ViewMode {
     Card,
     List,
     Text,
+    /// 詳細: 最上段にカード1行の帯、その下を1アーカイブの詳細（3ペイン）にする。
+    Detail,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -84,6 +86,11 @@ impl ExplorerViewMode {
         }
     }
 
+    /// 詳細ボタンの押下。
+    pub(crate) fn select_detail(&mut self) {
+        self.mode = ViewMode::Detail;
+    }
+
     /// リストボタンの押下。別のモードからはリストへ入り（サイズは前回のまま）、
     /// 既にリストなら S → M → L → サムネ無し と循環する。
     pub(crate) fn press_list(&mut self) {
@@ -99,6 +106,7 @@ impl ExplorerViewMode {
             ViewMode::Card => "card",
             ViewMode::List => "list",
             ViewMode::Text => "text",
+            ViewMode::Detail => "detail",
         };
         format!("{mode}:{}:{}", self.list_size.as_state_str(), u8::from(self.hover_popup))
     }
@@ -118,6 +126,7 @@ impl ExplorerViewMode {
         Self {
             mode: match mode {
                 "list" => ViewMode::List,
+                "detail" => ViewMode::Detail,
                 "text" if TEXT_MODE_ENABLED => ViewMode::Text,
                 _ => ViewMode::Card,
             },
@@ -130,6 +139,13 @@ impl ExplorerViewMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detail_round_trips_and_keeps_list_size_and_popup() {
+        let m = ExplorerViewMode { mode: ViewMode::Detail, list_size: ListSize::M, hover_popup: true };
+        assert_eq!(m.as_state_str(), "detail:m:1");
+        assert_eq!(ExplorerViewMode::from_state_str("detail:m:1"), m);
+    }
 
     #[test]
     fn list_size_cycles_s_m_l_nothumb_and_returns_to_s() {

@@ -207,7 +207,10 @@ impl NekoviewApp {
         // CentralPanelがまだ無い時点でも、折りたたみ済みパネル(200px)を除いた
         // 残り矩形は`available_rect_before_wrap`で先読みできる。
         let central_area = ui.available_rect_before_wrap();
-        self.draw_tag_panel_floating(&ctx, central_area);
+        // 詳細モードはタグも詳細UIの一部として出すので、タグパネル（開閉タブを含む）は描かない。
+        if self.view_mode.mode != super::view_mode::ViewMode::Detail {
+            self.draw_tag_panel_floating(&ctx, central_area);
+        }
 
         let central_resp = {
             let style_clone = ui.style().clone();
@@ -2608,9 +2611,14 @@ impl NekoviewApp {
         if ui.add(list_btn).clicked() {
             self.view_mode.press_list();
         }
-        // ホバー時サムネ表示。カードにはポップアップが無いので、カード中は押せない表示にする（値は保持）。
+        let detail_btn = egui::Button::new(t.view_mode_detail_label()).selected(mode == ViewMode::Detail);
+        if ui.add_enabled(self.dismissed_window.is_none(), detail_btn).clicked() {
+            self.view_mode.select_detail();
+            self.persist_state();
+        }
+        // ホバー時サムネ表示。ポップアップはリストだけなので、カード・詳細中は押せない表示にする（値は保持）。
         ui.add_enabled(
-            mode != ViewMode::Card,
+            mode == ViewMode::List,
             egui::Checkbox::new(&mut self.view_mode.hover_popup, t.view_mode_hover_popup_label()),
         );
         // 【モック】似ている画像の類似度しきい値。「？」を出す下限(%)。
@@ -3424,6 +3432,12 @@ impl NekoviewApp {
                     draw_cursor_ring(ui, resp.rect);
                 }
             });
+            return;
+        }
+
+        // 詳細モードは専用の描画（カード1行の帯＋3ペイン。detail_mode.rs）。下のグリッドの計算は通らない。
+        if self.view_mode.mode == super::view_mode::ViewMode::Detail {
+            self.draw_detail_mode(ui);
             return;
         }
 

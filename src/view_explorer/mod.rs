@@ -1257,6 +1257,8 @@ pub struct NekoviewApp {
     pub(crate) tree_sorts: crate::tree_sort::TreeSorts,
     /// ツリーの「ソート条件設定」ダイアログ。
     tree_sort_dialog: Option<tree_sort_ui::TreeSortDialog>,
+    /// 詳細モード（1アーカイブにフォーカスする3ペイン表示）の画面状態。
+    detail_mode: detail_mode::DetailModeState,
     /// タグ機能・レイアウト器: 右タグパネルの開閉状態。
     pub(crate) tag_panel_open: bool,
     /// タグ機能・レイアウト器: 右タグパネルの幅（開いている時、自由リサイズ対象）。
@@ -1605,6 +1607,7 @@ pub struct NekoviewApp {
 }
 
 mod archive_info_cache;
+mod detail_mode;
 mod tag_scan;
 mod tag_scan_perf;
 mod tag_confirm;
@@ -1680,7 +1683,7 @@ mod glyph_audit;
 
 
 impl NekoviewApp {
-    pub fn new(start_dir: PathBuf, mut config: AppConfig, viewer_slots: [Option<WindowSlot>; 4], sort_state: SortState, viewer_cfg: ViewerConfig, show_hidden: bool, card_info_mode: &str, card_rating_mode: &str, card_date_format: crate::card_date_format::CardDateFormat, card_band: crate::card_band::BandSettings, translate_cfg: crate::translate::TranslateConfig, tab_positions: crate::gui_config::TabPositions, tree_sorts: crate::tree_sort::TreeSorts, tag_panel_open: bool, tag_preview_high_quality: bool, explorer_view_mode: &str, explorer_list_cols: &str, explorer_sim_threshold: &str, theme_mode: crate::ui_theme::ThemeMode, open_target: Option<PathBuf>, ctx: egui::Context) -> Self {
+    pub fn new(start_dir: PathBuf, mut config: AppConfig, viewer_slots: [Option<WindowSlot>; 4], sort_state: SortState, viewer_cfg: ViewerConfig, show_hidden: bool, card_info_mode: &str, card_rating_mode: &str, card_date_format: crate::card_date_format::CardDateFormat, card_band: crate::card_band::BandSettings, translate_cfg: crate::translate::TranslateConfig, tab_positions: crate::gui_config::TabPositions, tree_sorts: crate::tree_sort::TreeSorts, tag_panel_open: bool, tag_preview_high_quality: bool, explorer_view_mode: &str, explorer_list_cols: &str, explorer_sim_threshold: &str, explorer_detail_layout: &str, theme_mode: crate::ui_theme::ThemeMode, open_target: Option<PathBuf>, ctx: egui::Context) -> Self {
         // 「前回フォルダに復帰」がオフなら、他のフォルダ系タブの保存位置も復元しない（既定に戻す）
         let tab_positions = if config.startup.use_last_dir {
             tab_positions
@@ -2002,6 +2005,7 @@ impl NekoviewApp {
             tab_positions,
             tree_sorts,
             tree_sort_dialog: None,
+            detail_mode: detail_mode::DetailModeState::from_state_str(explorer_detail_layout),
             tag_panel_open,
             tag_panel_width: 280.0,
             tag_panel_edit_expanded: false,
@@ -2207,6 +2211,7 @@ impl NekoviewApp {
             &self.view_mode.as_state_str(),
             &self.list_cols.as_state_str(),
             &self.sim_threshold_pct.to_string(),
+            &self.detail_mode.as_state_str(),
             self.theme_mode,
         );
     }

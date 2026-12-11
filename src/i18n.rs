@@ -2686,6 +2686,86 @@ impl Lang {
         }
     }
 
+    /// 詳細モードの切替ボタン。
+    pub fn view_mode_detail_label(self) -> &'static str {
+        match self {
+            Lang::Japanese => "詳細",
+            Lang::English  => "Detail",
+            Lang::Chinese  => "详情",
+        }
+    }
+
+    /// 詳細モードの右上ペインの見出し。`pages` はページ数。
+    pub fn detail_mode_pages_header(self, pages: usize) -> String {
+        match self {
+            Lang::Japanese => format!("アーカイブ内 {pages}ページ・並び順はビューアーと同じ"),
+            Lang::English  => format!("Inside the archive: {pages} pages, in the viewer's order"),
+            Lang::Chinese  => format!("档案内 {pages}页・顺序与阅读器相同"),
+        }
+    }
+
+    /// 詳細モード: しおりのページの印。
+    pub fn detail_mode_bookmark(self) -> &'static str {
+        match self {
+            Lang::Japanese => "しおり",
+            Lang::English  => "Bookmark",
+            Lang::Chinese  => "书签",
+        }
+    }
+
+    /// 詳細モード: 内部サムネのダブルクリック（フェーズ0のモックではトーストを出すだけ）。
+    pub fn detail_mode_open_page_mock(self, entry: &str) -> String {
+        match self {
+            Lang::Japanese => format!("（モック）ビューアーを {entry} から開く"),
+            Lang::English  => format!("(Mock) Open the viewer at {entry}"),
+            Lang::Chinese  => format!("（模拟）从 {entry} 打开阅读器"),
+        }
+    }
+
+    /// 詳細モード: 右下ペインの小見出し（タグ／原文）。
+    pub fn detail_mode_tags_heading(self) -> &'static str {
+        match self {
+            Lang::Japanese => "タグ",
+            Lang::English  => "Tags",
+            Lang::Chinese  => "标签",
+        }
+    }
+
+    pub fn detail_mode_raw_heading(self) -> &'static str {
+        match self {
+            Lang::Japanese => "原文",
+            Lang::English  => "Source text",
+            Lang::Chinese  => "原文",
+        }
+    }
+
+    /// 詳細モード: 境界のツールチップ。
+    pub fn detail_mode_splitter_hint(self) -> &'static str {
+        match self {
+            Lang::Japanese => "ドラッグで大きさを変える／ダブルクリックで既定に戻す",
+            Lang::English  => "Drag to resize / double-click to reset",
+            Lang::Chinese  => "拖动调整大小／双击恢复默认",
+        }
+    }
+
+    /// 詳細モード: フォルダ本など対象外のとき。
+    pub fn detail_mode_not_applicable(self) -> &'static str {
+        match self {
+            Lang::Japanese => "N/A（フォルダ本は詳細モードの対象外）",
+            Lang::English  => "N/A (folder books are not supported in Detail mode)",
+            Lang::Chinese  => "N/A（文件夹本不支持详情模式）",
+        }
+    }
+
+    /// 詳細モード: アーカイブが未選択のとき。
+    pub fn detail_mode_no_selection(self) -> &'static str {
+        match self {
+            Lang::Japanese => "上の帯でアーカイブを選ぶ",
+            Lang::English  => "Pick an archive in the strip above",
+            Lang::Chinese  => "在上方的条带中选择档案",
+        }
+    }
+
     /// リストボタン。▼ は押すたびにサイズが循環することを示す。`size` は S/M/L、サムネ無しは空文字。
     pub fn view_mode_list_label(self, size: &str) -> String {
         match self {

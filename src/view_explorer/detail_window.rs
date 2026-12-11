@@ -209,7 +209,7 @@ impl NekoviewApp {
     /// ダブルクリックの2回目も、起動させないよう握りつぶす。
     pub(super) fn try_click_detail(&mut self, ui: &egui::Ui, response: &egui::Response, real_idx: usize) -> bool {
         // 当たり判定はリスト描画のたびに作り直す。カードに切り替えた直後の古い矩形は拾わない。
-        if self.view_mode.mode == super::view_mode::ViewMode::Card || !(response.clicked() || response.double_clicked()) {
+        if self.view_mode.mode != super::view_mode::ViewMode::List || !(response.clicked() || response.double_clicked()) {
             return false;
         }
         let Some(hits) = self.detail_icon_hits.get(&real_idx) else { return false };
