@@ -250,6 +250,7 @@ impl NekoviewApp {
             && !self.tag_manager_open
             && self.db_bulk.is_none()
             && !self.tag_search_filter_focused(&ctx)
+            && !self.tag_edit_filter_focused(&ctx)
         {
             self.handle_explorer_keys(&ctx);
         }
@@ -277,6 +278,8 @@ impl NekoviewApp {
             && !self.tag_manager_open
             // タグ検索の要素フィルタ欄。許可しないと毎フレームここでフォーカスを外され、入力できない。
             && !self.tag_search_filter_focused(&ctx)
+            // タグ編集モードの絞り込み欄も同じ（許可しないとクリックしても入力できない）。
+            && !self.tag_edit_filter_focused(&ctx)
         {
             ctx.memory_mut(|mem| mem.stop_text_input());
         }
@@ -1421,6 +1424,10 @@ impl NekoviewApp {
                     .hint_text(t.tag_edit_filter_hint())
                     .desired_width(edit_w),
             );
+            // フォーカス中は、エクスプローラーのキー操作と毎フレームの入力解除を止める（描画後処理が読む）。
+            if r.has_focus() {
+                self.tag_edit_filter_focus_frame = Some(ui.ctx().cumulative_frame_nr());
+            }
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.button(t.tag_edit_filter_search()).clicked() || enter {
                 self.tag_edit_filter = self.tag_edit_filter_draft.trim().to_owned();
@@ -1431,6 +1438,11 @@ impl NekoviewApp {
             }
         });
         ui.add_space(4.0);
+    }
+
+    /// タグ編集モードの絞り込み欄が、直近のフレームで入力フォーカスを持っていたか。
+    pub(super) fn tag_edit_filter_focused(&self, ctx: &egui::Context) -> bool {
+        self.tag_edit_filter_focus_frame.is_some_and(|f| ctx.cumulative_frame_nr().saturating_sub(f) <= 1)
     }
 
     /// 閲覧モード: 編集モードで選択済みの要素だけをフラット表示する読み取り専用表示。
