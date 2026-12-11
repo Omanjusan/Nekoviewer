@@ -2721,6 +2721,52 @@ impl Lang {
         }
     }
 
+    /// 詳細表示のカテゴリ行のスイッチ（「簡易」で出すか）。
+    pub fn tag_view_category_shown(self) -> &'static str {
+        match self {
+            Lang::Japanese => "表示",
+            Lang::English  => "Shown",
+            Lang::Chinese  => "显示",
+        }
+    }
+
+    pub fn tag_view_category_hidden(self) -> &'static str {
+        match self {
+            Lang::Japanese => "非表示",
+            Lang::English  => "Hidden",
+            Lang::Chinese  => "隐藏",
+        }
+    }
+
+    pub fn tag_view_category_switch_hint(self) -> &'static str {
+        match self {
+            Lang::Japanese => "押すたびに切り替わる。非表示にしたカテゴリのタグは「簡易」で出さない（全ファイル共通で保存）。\n\
+                              詳細と編集モードには影響しない。カテゴリ名を変えると表示に戻る。",
+            Lang::English  => "Click to switch. Tags of hidden categories are not shown in Simple view (saved for all files).\n\
+                              Detailed view and edit mode are not affected. Renaming the category shows it again.",
+            Lang::Chinese  => "每次点击切换。隐藏分类的标签在“简易”中不显示（所有文件共用并保存）。\n\
+                              不影响详细显示和编辑模式。重命名分类后恢复显示。",
+        }
+    }
+
+    /// 簡易表示: 選んだタグが全部、非表示のカテゴリに入っているとき。
+    pub fn tag_view_no_visible_categories(self) -> &'static str {
+        match self {
+            Lang::Japanese => "表示するカテゴリがない",
+            Lang::English  => "No categories to show",
+            Lang::Chinese  => "没有可显示的分类",
+        }
+    }
+
+    /// 簡易表示: 非表示のカテゴリで隠したタグの数（一覧の下）。
+    pub fn tag_view_hidden_count(self, n: usize) -> String {
+        match self {
+            Lang::Japanese => format!("非表示のタグ: {n}件"),
+            Lang::English  => format!("Hidden tags: {n}"),
+            Lang::Chinese  => format!("已隐藏的标签：{n} 个"),
+        }
+    }
+
     pub fn tag_view_no_elements(self) -> &'static str {
         match self {
             Lang::Japanese => "登録要素なし",

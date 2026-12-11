@@ -434,6 +434,9 @@ pub struct TabPositions {
     pub tag_search_mode: Option<crate::tag_search::TagMatchMode>,
     /// タグ表示（編集モードOFF）の [簡易][詳細] で詳細を選んでいるか。位置ではない表示の設定。未保存=簡易。
     pub tag_view_detailed: bool,
+    /// タグ表示の「簡易」で隠すカテゴリ（名前）。詳細表示のカテゴリ行のスイッチで切り替える。
+    /// 名前で持つので、カテゴリ名を変えるとそのカテゴリは表示に戻る（タグのマスターには持たせない）。
+    pub tag_hidden_categories: Vec<String>,
 }
 
 impl TabPositions {
@@ -460,6 +463,10 @@ impl TabPositions {
         }
         if self.tag_view_detailed {
             out.push_str("tab_tag_view_detailed=1\n");
+        }
+        if !self.tag_hidden_categories.is_empty() {
+            // カテゴリ名にカンマ等が入りうるので、区切りはタブ（名前には入らない）。
+            out.push_str(&format!("tab_tag_hidden_cats={}\n", self.tag_hidden_categories.join("\t")));
         }
         out
     }
@@ -673,6 +680,7 @@ fn parse_state_file(path: &Path) -> Option<AppState> {
     let mut tab_tag_search_width: Option<u32> = None;
     let mut tab_tag_search_mode: Option<crate::tag_search::TagMatchMode> = None;
     let mut tab_tag_view_detailed = false;
+    let mut tab_tag_hidden_cats: Vec<String> = Vec::new();
     let mut tree_sort_virtual: Option<crate::tree_sort::TreeSort> = None;
     let mut tree_sort_real: Option<crate::tree_sort::TreeSort> = None;
     let mut window_width: Option<u32> = None;
@@ -830,6 +838,9 @@ fn parse_state_file(path: &Path) -> Option<AppState> {
                 "tab_tag_search_width" => { tab_tag_search_width = v.trim().parse().ok(); }
                 "tab_tag_search_mode" => { tab_tag_search_mode = crate::tag_search::TagMatchMode::from_state_str(v); }
                 "tab_tag_view_detailed" => { tab_tag_view_detailed = v.trim() == "1"; }
+                "tab_tag_hidden_cats" => {
+                    tab_tag_hidden_cats = v.split('\t').map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect();
+                }
                 "tab_virtual_node" => { tab_virtual_id = v.trim().parse().ok(); }
                 "tab_virtual_path" => {
                     let v = v.trim();
@@ -1256,6 +1267,7 @@ fn parse_state_file(path: &Path) -> Option<AppState> {
             tag_search_left_width: tab_tag_search_width,
             tag_search_mode: tab_tag_search_mode,
             tag_view_detailed: tab_tag_view_detailed,
+            tag_hidden_categories: tab_tag_hidden_cats,
         },
         tree_sorts: crate::tree_sort::TreeSorts { virtual_tree: tree_sort_virtual, real_tree: tree_sort_real },
         tag_panel_open: tag_panel_open.unwrap_or(false),
@@ -1763,6 +1775,7 @@ mod tests {
             tag_search_left_width: Some(320),
             tag_search_mode: Some(crate::tag_search::TagMatchMode::And),
             tag_view_detailed: true,
+            tag_hidden_categories: vec!["服装, 小物".into(), "内容".into()],
         };
         let parsed = parse_state_text("roundtrip", &format!("last_dir=/real\n{}", tp.state_lines()));
         assert_eq!(parsed.tab_positions, tp);

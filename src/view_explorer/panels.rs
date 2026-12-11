@@ -1497,6 +1497,10 @@ impl NekoviewApp {
             .show(ui, |ui| {
                 let full_w = ui.available_width();
                 let mut search_req: Option<u64> = None;
+                // 「簡易」で隠すカテゴリのタグは出さず、数だけ数えて一覧の下に出す。
+                let hidden = &self.tab_positions.tag_hidden_categories;
+                let mut hidden_count = 0usize;
+                let mut shown_count = 0usize;
                 ui.horizontal_wrapped(|ui| {
                     if self.tag_attr_selected.is_empty() {
                         ui.weak(i18n::t().tag_panel_no_selected_tags());
@@ -1505,6 +1509,12 @@ impl NekoviewApp {
                         // tier削除済みの孤立id（自己修復GC前）は走査対象に現れないので
                         // 表示上は自然に無視される。
                         for cat in self.tag_manager_categories.iter().filter(|c| !c.is_main) {
+                            if hidden.contains(&cat.name) {
+                                hidden_count += cat.tiers.iter()
+                                    .filter(|t| t.element.is_some() && self.tag_attr_selected.contains(&t.id))
+                                    .count();
+                                continue;
+                            }
                             let text_color = contrasting_text_color(cat.color);
                             for tier in &cat.tiers {
                                 let Some(name) = tier.element.as_ref() else { continue };
@@ -1513,10 +1523,19 @@ impl NekoviewApp {
                                 }
                                 let resp = tag_chip(ui, name, full_w, cat.color, text_color, egui::Sense::click(), false);
                                 Self::tag_chip_search_popup(&resp, &mut self.tag_chip_menu, &mut search_req, tier.id, name, true);
+                                shown_count += 1;
                             }
+                        }
+                        // 選んだタグはあるが、全部が隠すカテゴリに入っている。
+                        if shown_count == 0 && hidden_count > 0 {
+                            ui.weak(i18n::t().tag_view_no_visible_categories());
                         }
                     }
                 });
+                if hidden_count > 0 {
+                    ui.add_space(4.0);
+                    ui.weak(i18n::t().tag_view_hidden_count(hidden_count));
+                }
                 if let Some(id) = search_req {
                     self.request_tag_search(id);
                 }
@@ -1534,6 +1553,7 @@ impl NekoviewApp {
                 ui.set_width(ui.available_width());
                 let full_w = ui.available_width();
                 let mut search_req: Option<u64> = None;
+                let mut toggle_hidden: Option<String> = None;
                 let mut drawn_any = false;
                 for cat in self.tag_manager_categories.iter().filter(|c| !c.is_main) {
                     let elements: Vec<(u64, &String)> = cat.tiers.iter().filter_map(|t| t.element.as_ref().map(|n| (t.id, n))).collect();
@@ -1545,9 +1565,22 @@ impl NekoviewApp {
                     }
                     drawn_any = true;
                     let chosen: Vec<&(u64, &String)> = elements.iter().filter(|(id, _)| self.tag_attr_selected.contains(id)).collect();
+                    let is_hidden = self.tab_positions.tag_hidden_categories.contains(&cat.name);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(&cat.name).strong().color(cat.color));
+                        // 隠すカテゴリは名前を薄くする（詳細では中身は全部出す。スイッチの入口なので）。
+                        let color = if is_hidden { cat.color.gamma_multiply(0.45) } else { cat.color };
+                        ui.label(egui::RichText::new(&cat.name).strong().color(color));
                         ui.weak(format!("({}/{})", chosen.len(), elements.len()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (label, hint) = if is_hidden {
+                                (i18n::t().tag_view_category_hidden(), i18n::t().tag_view_category_switch_hint())
+                            } else {
+                                (i18n::t().tag_view_category_shown(), i18n::t().tag_view_category_switch_hint())
+                            };
+                            if ui.small_button(label).on_hover_text(hint).clicked() {
+                                toggle_hidden = Some(cat.name.clone());
+                            }
+                        });
                     });
                     if chosen.is_empty() {
                         ui.weak(i18n::t().tag_view_no_elements());
@@ -1560,6 +1593,15 @@ impl NekoviewApp {
                             Self::tag_chip_search_popup(&resp, &mut self.tag_chip_menu, &mut search_req, *id, name, true);
                         }
                     });
+                }
+                if let Some(name) = toggle_hidden {
+                    let list = &mut self.tab_positions.tag_hidden_categories;
+                    if let Some(pos) = list.iter().position(|n| *n == name) {
+                        list.remove(pos);
+                    } else {
+                        list.push(name);
+                    }
+                    self.persist_state();
                 }
                 if let Some(id) = search_req {
                     self.request_tag_search(id);
