@@ -245,6 +245,7 @@ impl NekoviewApp {
             && self.similar_dismiss_confirm.is_none()
             && self.tree_sort_dialog.is_none()
             && !self.tag_manager_open
+            && self.db_bulk.is_none()
             && !self.tag_search_filter_focused(&ctx)
         {
             self.handle_explorer_keys(&ctx);
@@ -308,6 +309,7 @@ impl NekoviewApp {
         self.run_pending_key_search();
         self.run_pending_tag_search();
         self.draw_unreachable_clean_dialogs(&ctx);
+        self.draw_db_bulk_dialogs(&ctx);
         self.draw_reveal_dialog(&ctx);
         self.draw_marker_popup(&ctx);
         self.draw_goto_virtual_menu(&ctx);
@@ -904,6 +906,9 @@ impl NekoviewApp {
                     if r_resolve.clicked() {
                         self.open_identity_resolve();
                     }
+                    // DBを一括更新（「DB内の重複の解決」の左）。
+                    ui.separator();
+                    self.draw_db_bulk_button(ui);
                 }
             });
         });

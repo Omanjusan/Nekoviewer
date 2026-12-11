@@ -114,7 +114,7 @@ impl super::NekoviewApp {
     /// 表示中のフォルダのサムネについて、ハッシュの計算を依頼する。
     /// 通常のフォルダ表示だけ。サムネ未生成のファイルは飛ばされるので、生成が一段落した時にも呼ぶ。
     pub(super) fn request_thumb_hash(&mut self) {
-        if !self.marker_view_active() || crate::perf_fixture::is_thumb_only() {
+        if !self.marker_view_active() || crate::perf_fixture::is_thumb_only() || self.db_bulk_running() {
             return;
         }
         let (Some(spread_db), Some(cache_db)) = (self.spread_db.clone(), self.cache_db.clone()) else { return };

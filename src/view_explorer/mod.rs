@@ -938,6 +938,8 @@ pub struct NekoviewApp {
     db_restore_confirm: Option<String>,
     /// 設定→データベース管理の「追えない記録の掃除」の進行状態（`unreachable_clean_ui.rs`）
     unreachable_clean: Option<unreachable_clean_ui::UnreachableClean>,
+    /// 「DBを一括更新」のモーダル（注意書き・進捗）。
+    db_bulk: Option<db_bulk_update_ui::DbBulk>,
     /// ビューアー右クリック「お気に入り詳細設定」ダイアログの状態
     favorite_detail_dialog: Option<FavoriteDetailDialogState>,
     /// エクスプローラー右クリック「ソート条件」一括変更ダイアログの状態（モック段階）
@@ -1670,6 +1672,7 @@ mod dismissed_window;
 mod detail_window;
 mod thumb_hash_worker;
 mod db_bulk_update;
+mod db_bulk_update_ui;
 mod layout_anchor;
 
 #[cfg(test)]
@@ -1832,6 +1835,7 @@ impl NekoviewApp {
             favorite_unset_confirm: None,
             db_restore_confirm: None,
             unreachable_clean: None,
+            db_bulk: None,
             favorite_detail_dialog: None,
             sort_condition_dialog: None,
             bookmark_setting_dialog: None,

@@ -195,6 +195,7 @@ impl NekoviewApp {
     pub(super) fn pump_idle_thumbnails(&mut self, ctx: &egui::Context) {
         if !self.config.idle_thumb_generation
             || crate::perf_fixture::is_active()
+            || self.db_bulk_running()
             || (self.viewer_is_open() && !self.config.idle_thumb_while_viewer)
             || !self.folder_pane_tab.shows_real_dir()
             || self.viewing_favorites.is_some()
