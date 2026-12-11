@@ -115,6 +115,107 @@ pub(super) fn list_db_folders(cache_root: &Path) -> Vec<DbFolder> {
         .collect()
 }
 
+/// フォルダがネットワーク上か（パスの形だけで判定し、I/Oはしない。落ちた接続先で止まらないため）。
+pub(super) fn is_network_folder(dir: &Path) -> bool {
+    crate::fs::dir::is_gvfs_path(dir) || crate::fs::mount::network_mount_root(dir).is_some()
+}
+
+/// 見込みでの、フォルダ1件の見立て。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FolderEstimate {
+    /// 更新が要る（選んだ項目のどれかのスタンプが外れている）。`files_hint` はDBに登録されたファイル数の目安。
+    Need { files_hint: usize },
+    /// 選んだ項目は全部スタンプが合っている。
+    Settled,
+    /// 元フォルダに届かない。
+    Offline,
+    /// ネットワーク上で、対象から外した（アクセスしていない）。
+    NetworkSkipped,
+}
+
+/// 見込みの集計。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Estimate {
+    /// DBが登録されているフォルダの数。
+    pub total: usize,
+    pub need: usize,
+    pub settled: usize,
+    pub offline: usize,
+    pub network_skipped: usize,
+    /// 更新が要るフォルダの、DBに登録されたファイル数の合計（「約全数」）。
+    pub files_hint: usize,
+}
+
+impl Estimate {
+    pub(super) fn add(&mut self, e: FolderEstimate) {
+        self.total += 1;
+        match e {
+            FolderEstimate::Need { files_hint } => {
+                self.need += 1;
+                self.files_hint += files_hint;
+            }
+            FolderEstimate::Settled => self.settled += 1,
+            FolderEstimate::Offline => self.offline += 1,
+            FolderEstimate::NetworkSkipped => self.network_skipped += 1,
+        }
+    }
+}
+
+/// フォルダ1件の見立て（軽い: フォルダの stat 1回とスタンプの読み取りだけ。中のファイルは見ない）。
+/// スタンプは処理の前のフォルダのmtimeで書くので、見立てが Settled でも、実行時に改めて照合する。
+pub(super) fn estimate_folder(
+    folder: &DbFolder,
+    items: BulkItems,
+    versions: &StampVersions,
+    include_network: bool,
+) -> FolderEstimate {
+    let items = items.normalized();
+    if !include_network && is_network_folder(&folder.source_dir) {
+        return FolderEstimate::NetworkSkipped;
+    }
+    if !folder.source_dir.is_dir() {
+        return FolderEstimate::Offline;
+    }
+    let mtime = dir_mtime_ns(&folder.source_dir);
+    let steps: Vec<Step> = [(items.id, Step::Id), (items.thumb, Step::Thumb), (items.hash, Step::Hash), (items.meta, Step::Meta)]
+        .into_iter()
+        .filter_map(|(on, step)| on.then_some(step))
+        .collect();
+    let judged = crate::neko_dir::with_existing_cache_db(&folder.neko_dir, |db| {
+        let settled = mtime.is_some_and(|m| {
+            steps.iter().all(|&step| {
+                crate::neko_dir::read_bulk_update_stamp(db, step.key())
+                    .is_some_and(|(v, dm, _)| v == versions.of(step) && dm == m)
+            })
+        });
+        if settled {
+            FolderEstimate::Settled
+        } else {
+            FolderEstimate::Need { files_hint: crate::neko_dir::count_file_records(db) }
+        }
+    });
+    // DBが読めなければ、実行してみないと分からないので「要る」に数える。
+    judged.unwrap_or(FolderEstimate::Need { files_hint: 0 })
+}
+
+/// 全フォルダの見込み。`keep_going` が false になったら、そこまでの集計で返す（None）。
+pub(super) fn estimate_all(
+    folders: &[DbFolder],
+    items: BulkItems,
+    versions: &StampVersions,
+    include_network: bool,
+    keep_going: &dyn Fn() -> bool,
+) -> Option<Estimate> {
+    let mut est = Estimate::default();
+    for folder in folders {
+        if !keep_going() {
+            return None;
+        }
+        est.add(estimate_folder(folder, items, versions, include_network));
+    }
+    Some(est)
+}
+
 /// 一括更新の、フォルダをまたいで共通の材料。
 pub(super) struct BulkEnv {
     /// ID台帳・判定データの入った共有DB。
@@ -668,5 +769,54 @@ mod tests {
         let out = update_folder(&env, &folder, items, &|| true, &mut |_, _, _| {});
         assert_eq!(out.status, FolderStatus::Done);
         assert_eq!((out.thumb_generated, out.thumb_failed), (0, 1));
+    }
+
+    #[test]
+    fn estimate_follows_stamps_offline_and_items() {
+        let root = tmp("est");
+        let cache_root = root.0.join("cache");
+        let src = root.0.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write_zip(&src.join("a.zip"));
+        let nd = crate::neko_dir::neko_dir_for_root(&src, &cache_root);
+        let env = env_for(spread_db(&root.0), cache_root.clone());
+        let folder = DbFolder { neko_dir: nd.clone(), source_dir: src.clone() };
+        let meta = BulkItems { id: false, thumb: false, hash: false, meta: true };
+        let both = BulkItems { id: true, thumb: false, hash: false, meta: true };
+
+        // スタンプが無いうちは要る。
+        drop(crate::neko_dir::open_cache_db(&nd, &src).unwrap());
+        crate::neko_dir::release_cache_db_if_unused(&nd);
+        assert!(matches!(estimate_folder(&folder, meta, &env.versions, false), FolderEstimate::Need { .. }));
+        // ページ数だけ済ませると、ページ数だけの見込みは済み・IDも含めると要る。
+        update_folder(&env, &folder, meta, &|| true, &mut |_, _, _| {});
+        assert_eq!(estimate_folder(&folder, meta, &env.versions, false), FolderEstimate::Settled);
+        assert!(matches!(estimate_folder(&folder, both, &env.versions, false), FolderEstimate::Need { .. }));
+        // 見込みでDBを開いても、一覧に残らない。
+        assert!(!crate::neko_dir::release_cache_db_if_unused(&nd));
+
+        // 届かないフォルダ。
+        let gone = DbFolder { neko_dir: nd.clone(), source_dir: root.0.join("gone") };
+        assert_eq!(estimate_folder(&gone, meta, &env.versions, false), FolderEstimate::Offline);
+
+        let mut est = Estimate::default();
+        est.add(FolderEstimate::Need { files_hint: 5 });
+        est.add(FolderEstimate::Settled);
+        est.add(FolderEstimate::Offline);
+        est.add(FolderEstimate::NetworkSkipped);
+        assert_eq!(est, Estimate { total: 4, need: 1, settled: 1, offline: 1, network_skipped: 1, files_hint: 5 });
+        assert_eq!(estimate_all(&[folder.clone()], meta, &env.versions, false, &|| false), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn network_folder_is_skipped_without_access() {
+        let gvfs = crate::fs::mount::gvfs_dir().join("smb-share:server=x,share=y").join("comics");
+        assert!(is_network_folder(&gvfs));
+        let folder = DbFolder { neko_dir: PathBuf::from("/nonexistent"), source_dir: gvfs };
+        let v = StampVersions::current(64, 2);
+        assert_eq!(estimate_folder(&folder, BulkItems::ALL, &v, false), FolderEstimate::NetworkSkipped);
+        // 対象に含めると、届かないので Offline。
+        assert_eq!(estimate_folder(&folder, BulkItems::ALL, &v, true), FolderEstimate::Offline);
     }
 }

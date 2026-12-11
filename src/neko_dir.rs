@@ -1902,22 +1902,32 @@ pub fn write_bulk_update_stamp(db: &Arc<Mutex<Database>>, item: &str, version: u
     let _ = tx.commit();
 }
 
-/// キャッシュディレクトリの cache.redb が記録している元フォルダを読む（DBは作らない・元フォルダを書き換えない）。
-/// プロセス内で開いているDBはそのハンドルから読み、開いていなければ一時的に開いて読み、すぐ閉じる（一覧に残さない）。
-pub fn read_source_dir(neko_dir: &Path) -> Option<PathBuf> {
+/// 既存の cache.redb を、DB一覧に登録せずに使う（作らない・元フォルダを書き換えない・形式の更新もしない）。
+/// プロセス内で開いているDBはそのハンドルを使い、開いていなければ一時的に開いて、`f` の後すぐ閉じる。
+pub fn with_existing_cache_db<R>(neko_dir: &Path, f: impl FnOnce(&Arc<Mutex<Database>>) -> R) -> Option<R> {
     let db_path = neko_dir.join("cache.redb");
     if !db_path.exists() {
         return None;
     }
     let held = OPEN_DBS.get_or_init(|| Mutex::new(HashMap::new())).lock().ok()?.get(&db_path).cloned();
-    if let Some(db) = held {
-        return dir_for_db(&db);
-    }
-    let db = Database::open(&db_path).ok()?;
-    let tx = db.begin_read().ok()?;
-    let table = tx.open_table(SOURCE_DIR_TABLE).ok()?;
-    let guard = table.get(SOURCE_DIR_KEY).ok()??;
-    Some(PathBuf::from(guard.value()))
+    let db = match held {
+        Some(db) => db,
+        None => Arc::new(Mutex::new(Database::open(&db_path).ok()?)),
+    };
+    Some(f(&db))
+}
+
+/// キャッシュディレクトリの cache.redb が記録している元フォルダを読む（`with_existing_cache_db` 経由。一覧に残さない）。
+pub fn read_source_dir(neko_dir: &Path) -> Option<PathBuf> {
+    with_existing_cache_db(neko_dir, dir_for_db).flatten()
+}
+
+/// ファイル索引（FILES_TABLE）の件数。DBに登録されたファイル数の目安（一括更新の「約全数」）。
+pub fn count_file_records(db: &Arc<Mutex<Database>>) -> usize {
+    let Ok(db) = db.lock() else { return 0 };
+    let Ok(tx) = db.begin_read() else { return 0 };
+    let Ok(table) = tx.open_table(FILES_TABLE) else { return 0 };
+    redb::ReadableTableMetadata::len(&table).map_or(0, |n| n as usize)
 }
 
 /// プロセス内のDB一覧から、ほかに誰も持っていないDBを外して閉じる（一括更新で開いた数百のDBを開きっぱなしにしないため）。

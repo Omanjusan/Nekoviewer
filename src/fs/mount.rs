@@ -167,7 +167,7 @@ pub fn spawn_list_gvfs_smb_mounts(
 }
 
 #[cfg(unix)]
-fn gvfs_dir() -> PathBuf {
+pub(crate) fn gvfs_dir() -> PathBuf {
     PathBuf::from(format!("/run/user/{}/gvfs", current_uid()))
 }
 
