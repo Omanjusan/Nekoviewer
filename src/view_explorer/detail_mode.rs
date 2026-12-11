@@ -821,12 +821,14 @@ pub(super) struct MetaLoad {
 }
 
 /// 統合表を、罫線つきの2組（項目名｜値｜項目名｜値）で描く。項目名の列幅は最長の項目名に合わせ、
-/// 値の列は残りを半分ずつ。題名（ファイル名のこともある）は折り返して全文を出し、その行だけ高くなる。
+/// 値の列は残りを半分ずつ。題名（ファイル名のこともある）は `TITLE_MAX_ROWS` 行まで折り返し、その行だけ高くなる。
+/// それでも収まらなければ最後の行の末尾を「…」で切り詰め、ホバーで全文を出す。
 /// ほかの値は収まらなければ末尾を省略し、ホバーで全文を出す。
 fn draw_meta_table(ui: &mut egui::Ui, rows: &[Row]) {
     const ROW_H: f32 = 22.0;
     const PAD: f32 = 6.0;
     const WRAP_PAD_Y: f32 = 3.0;
+    const TITLE_MAX_ROWS: usize = 3;
     let t = i18n::t();
     let font = egui::TextStyle::Body.resolve(ui.style());
     let text_color = ui.visuals().text_color();
@@ -837,15 +839,27 @@ fn draw_meta_table(ui: &mut egui::Ui, rows: &[Row]) {
         + PAD * 2.0;
     let total_w = ui.available_width();
     let val_w = ((total_w - key_w * 2.0) / 2.0).max(40.0);
-    let wraps = |r: &Row| r.key == "title";
+    // 折り返す値（題名）の文字の並び。行数を抑え、溢れたら「…」で切る。
+    let wrapped: Vec<Option<std::sync::Arc<egui::Galley>>> = rows
+        .iter()
+        .map(|r| {
+            (r.key == "title").then(|| {
+                let mut job = egui::text::LayoutJob::simple(r.value.clone(), font.clone(), text_color, val_w - PAD * 2.0);
+                job.wrap = egui::text::TextWrapping {
+                    max_width: val_w - PAD * 2.0,
+                    max_rows: TITLE_MAX_ROWS,
+                    break_anywhere: false,
+                    overflow_character: Some('…'),
+                };
+                ui.painter().layout_job(job)
+            })
+        })
+        .collect();
     // 行ごとの高さ。折り返す値がある行は、その高さに合わせる。
     let n_lines = rows.len().div_ceil(2);
     let heights: Vec<f32> = (0..n_lines)
         .map(|line| {
-            rows.iter().skip(line * 2).take(2).filter(|r| wraps(r)).fold(ROW_H, |h, r| {
-                let g = ui.painter().layout(r.value.clone(), font.clone(), text_color, val_w - PAD * 2.0);
-                h.max(g.size().y + WRAP_PAD_Y * 2.0)
-            })
+            wrapped.iter().skip(line * 2).take(2).flatten().fold(ROW_H, |h, g| h.max(g.size().y + WRAP_PAD_Y * 2.0))
         })
         .collect();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(key_w * 2.0 + val_w * 2.0, heights.iter().sum()), egui::Sense::hover());
@@ -865,8 +879,12 @@ fn draw_meta_table(ui: &mut egui::Ui, rows: &[Row]) {
         let val_rect = egui::Rect::from_min_max(egui::pos2(xs[side * 2 + 1], top), egui::pos2(xs[side * 2 + 2], top + h));
         ui.painter().rect_filled(key_rect, 0.0, key_bg);
         ui.put(key_rect.shrink2(egui::vec2(PAD, 0.0)), egui::Label::new(egui::RichText::new(t.detail_mode_field(row.key)).weak()).truncate());
-        if wraps(row) {
-            ui.put(val_rect.shrink2(egui::vec2(PAD, WRAP_PAD_Y)), egui::Label::new(&row.value).wrap());
+        if let Some(g) = &wrapped[i] {
+            let pos = egui::pos2(val_rect.left() + PAD, val_rect.center().y - g.size().y / 2.0);
+            ui.painter().galley(pos, g.clone(), text_color);
+            if g.elided {
+                ui.interact(val_rect, ui.id().with(("detail_meta_wrap", i)), egui::Sense::hover()).on_hover_text(&row.value);
+            }
         } else {
             ui.put(val_rect.shrink2(egui::vec2(PAD, 0.0)), egui::Label::new(&row.value).truncate());
         }
