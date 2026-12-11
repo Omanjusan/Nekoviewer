@@ -821,38 +821,61 @@ pub(super) struct MetaLoad {
 }
 
 /// 統合表を、罫線つきの2組（項目名｜値｜項目名｜値）で描く。項目名の列幅は最長の項目名に合わせ、
-/// 値の列は残りを半分ずつ。収まらない値は末尾を省略し、ホバーで全文を出す。
+/// 値の列は残りを半分ずつ。題名（ファイル名のこともある）は折り返して全文を出し、その行だけ高くなる。
+/// ほかの値は収まらなければ末尾を省略し、ホバーで全文を出す。
 fn draw_meta_table(ui: &mut egui::Ui, rows: &[Row]) {
     const ROW_H: f32 = 22.0;
     const PAD: f32 = 6.0;
+    const WRAP_PAD_Y: f32 = 3.0;
     let t = i18n::t();
     let font = egui::TextStyle::Body.resolve(ui.style());
+    let text_color = ui.visuals().text_color();
     let key_w = rows
         .iter()
-        .map(|r| ui.painter().layout_no_wrap(t.detail_mode_field(r.key).to_owned(), font.clone(), egui::Color32::WHITE).size().x)
+        .map(|r| ui.painter().layout_no_wrap(t.detail_mode_field(r.key).to_owned(), font.clone(), text_color).size().x)
         .fold(0.0_f32, f32::max)
         + PAD * 2.0;
     let total_w = ui.available_width();
     let val_w = ((total_w - key_w * 2.0) / 2.0).max(40.0);
+    let wraps = |r: &Row| r.key == "title";
+    // 行ごとの高さ。折り返す値がある行は、その高さに合わせる。
     let n_lines = rows.len().div_ceil(2);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(key_w * 2.0 + val_w * 2.0, ROW_H * n_lines as f32), egui::Sense::hover());
+    let heights: Vec<f32> = (0..n_lines)
+        .map(|line| {
+            rows.iter().skip(line * 2).take(2).filter(|r| wraps(r)).fold(ROW_H, |h, r| {
+                let g = ui.painter().layout(r.value.clone(), font.clone(), text_color, val_w - PAD * 2.0);
+                h.max(g.size().y + WRAP_PAD_Y * 2.0)
+            })
+        })
+        .collect();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(key_w * 2.0 + val_w * 2.0, heights.iter().sum()), egui::Sense::hover());
     let xs = [rect.left(), rect.left() + key_w, rect.left() + key_w + val_w, rect.left() + key_w * 2.0 + val_w, rect.right()];
     let line = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
     let key_bg = ui.visuals().faint_bg_color;
+    let mut tops = Vec::with_capacity(n_lines);
+    let mut y = rect.top();
+    for h in &heights {
+        tops.push(y);
+        y += h;
+    }
     for (i, row) in rows.iter().enumerate() {
         let (line_i, side) = (i / 2, i % 2);
-        let y = rect.top() + ROW_H * line_i as f32;
-        let key_rect = egui::Rect::from_min_max(egui::pos2(xs[side * 2], y), egui::pos2(xs[side * 2 + 1], y + ROW_H));
-        let val_rect = egui::Rect::from_min_max(egui::pos2(xs[side * 2 + 1], y), egui::pos2(xs[side * 2 + 2], y + ROW_H));
+        let (top, h) = (tops[line_i], heights[line_i]);
+        let key_rect = egui::Rect::from_min_max(egui::pos2(xs[side * 2], top), egui::pos2(xs[side * 2 + 1], top + h));
+        let val_rect = egui::Rect::from_min_max(egui::pos2(xs[side * 2 + 1], top), egui::pos2(xs[side * 2 + 2], top + h));
         ui.painter().rect_filled(key_rect, 0.0, key_bg);
         ui.put(key_rect.shrink2(egui::vec2(PAD, 0.0)), egui::Label::new(egui::RichText::new(t.detail_mode_field(row.key)).weak()).truncate());
-        ui.put(val_rect.shrink2(egui::vec2(PAD, 0.0)), egui::Label::new(&row.value).truncate());
+        if wraps(row) {
+            ui.put(val_rect.shrink2(egui::vec2(PAD, WRAP_PAD_Y)), egui::Label::new(&row.value).wrap());
+        } else {
+            ui.put(val_rect.shrink2(egui::vec2(PAD, 0.0)), egui::Label::new(&row.value).truncate());
+        }
     }
     // 罫線: 外枠・行の境・列の境。
     let painter = ui.painter();
     painter.rect_stroke(rect, 0.0, line, egui::StrokeKind::Inside);
-    for k in 1..n_lines {
-        painter.hline(rect.x_range(), rect.top() + ROW_H * k as f32, line);
+    for top in &tops[1..] {
+        painter.hline(rect.x_range(), *top, line);
     }
     for x in &xs[1..4] {
         painter.vline(*x, rect.y_range(), line);
