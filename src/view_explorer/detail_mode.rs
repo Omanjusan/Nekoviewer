@@ -7,7 +7,7 @@
 //! 境界は3本（帯の下・左｜右・右上／右下）。ドラッグで変え、ダブルクリックで既定に戻す。
 //! 帯の高さはユーザーが決めた値で固定する（選び終えたら縮めておける。ただし0にはしない＝選ぶ手段を残す）。
 //! 境界と「しおりに反映させない」は `nekoviewer.state` の `explorer_detail_layout`
-//! （`左の比,右上の比,帯の高さpx,メタの比,しおりに反映させない0|1`、帯の高さが空なら既定）に保存する。
+//! （`左の比,右上の比,帯の高さpx,メタの比,しおりに反映させない0|1,内部サムネpx`、帯の高さ・内部サムネが空なら既定）に保存する。
 //!
 //! 右下のメタ・タグ・原文（P2）、右上の内部サムネと左の大きい画像（P3。detail_pages.rs）は実データ。
 //! 内部サムネ・大きい画像は zip/cbz のみ（7z・tar はP7まで未対応の表示）。
@@ -63,6 +63,10 @@ pub(super) struct DetailModeState {
     /// 「詳細モードでの閲覧をしおりに反映させない」。ONなら、しおり保存がONのアーカイブでも
     /// セレクターをしおりの位置から始めない（先頭から。しおりの印は出す）。詳細モードはしおりを書き換えない（ON/OFFに関係なく）。
     ignore_bookmark: bool,
+    /// 内部サムネの表示の大きさ（px）。None は最大（カードのサムネ設定に追従）。範囲は `thumb_range` で収める。
+    thumb_px: Option<f32>,
+    /// スライダーを動かしている途中の値と、最後に動かした時刻。止めて `THUMB_DEBOUNCE` 経ってから `thumb_px` に移す。
+    thumb_draft: Option<(f32, std::time::Instant)>,
     /// 前のフレームで詳細モードを描いたか。抜けたフレームでカード・リストの選択を中央へ寄せる（P5）。
     was_active: bool,
 }
@@ -97,15 +101,16 @@ enum PagesView {
 
 impl Default for DetailModeState {
     fn default() -> Self {
-        Self { left_ratio: LEFT_RATIO_DEFAULT, top_ratio: TOP_RATIO_DEFAULT, strip_h: None, meta_ratio: META_RATIO_DEFAULT, meta: None, centered_for: None, selector: None, pages: None, ignore_bookmark: false, was_active: false }
+        Self { left_ratio: LEFT_RATIO_DEFAULT, top_ratio: TOP_RATIO_DEFAULT, strip_h: None, meta_ratio: META_RATIO_DEFAULT, meta: None, centered_for: None, selector: None, pages: None, ignore_bookmark: false, thumb_px: None, thumb_draft: None, was_active: false }
     }
 }
 
 impl DetailModeState {
-    /// `左の比,右上の比,帯の高さpx,メタの比,しおりに反映させない(0|1)`。帯の高さが既定なら空欄。
+    /// `左の比,右上の比,帯の高さpx,メタの比,しおりに反映させない(0|1),内部サムネpx`。帯の高さ・内部サムネが既定なら空欄。
     pub(super) fn as_state_str(&self) -> String {
         let strip = self.strip_h.map(|h| format!("{}", h.round() as i32)).unwrap_or_default();
-        format!("{:.3},{:.3},{strip},{:.3},{}", self.left_ratio, self.top_ratio, self.meta_ratio, u8::from(self.ignore_bookmark))
+        let thumb = self.thumb_px.map(|h| format!("{}", h.round() as i32)).unwrap_or_default();
+        format!("{:.3},{:.3},{strip},{:.3},{},{thumb}", self.left_ratio, self.top_ratio, self.meta_ratio, u8::from(self.ignore_bookmark))
     }
 
     /// 欠落・壊れた値は項目ごとに既定へ。範囲外は範囲に収める。
@@ -128,8 +133,29 @@ impl DetailModeState {
             .filter(|v| v.is_finite())
             .map_or(META_RATIO_DEFAULT, |v| v.clamp(META_RANGE.0, META_RANGE.1));
         let ignore_bookmark = parts.next() == Some("1");
-        Self { left_ratio, top_ratio, strip_h, meta_ratio, ignore_bookmark, ..Self::default() }
+        // 範囲（最大はカード設定）は描画のたびに収めるので、ここでは正の値かどうかだけ見る。
+        let thumb_px = parts.next()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0);
+        Self { left_ratio, top_ratio, strip_h, meta_ratio, ignore_bookmark, thumb_px, ..Self::default() }
     }
+}
+
+/// 内部サムネの最小（px）。カードのサムネ設定がこれより小さいときは、そちらを最小にする（逆転させない）。
+const THUMB_MIN_PX: f32 = 48.0;
+/// スライダーを止めてから、格子を並べ直すまでの待ち。
+const THUMB_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// 内部サムネの大きさの範囲（最小, 最大）。最大はカードのサムネ設定。最小は最大を超えない。
+fn thumb_range(card_px: f32) -> (f32, f32) {
+    let max = card_px.max(1.0);
+    (THUMB_MIN_PX.min(max), max)
+}
+
+/// 表示に使う内部サムネの大きさ。設定が無ければ最大、あれば範囲に収める。
+fn thumb_size(user: Option<f32>, card_px: f32) -> f32 {
+    let (min, max) = thumb_range(card_px);
+    user.unwrap_or(max).clamp(min, max).round()
 }
 
 /// 帯の高さ（px）。設定値が無ければサムネ設定から決め、下限〜上限（中央部の高さの比）に収める。
@@ -292,6 +318,8 @@ impl NekoviewApp {
         let want_center = self.selected_archive_index.filter(|s| self.detail_mode.centered_for != Some(*s));
         egui::ScrollArea::horizontal()
             .id_salt("detail_strip")
+            // カードリストと同じく、左ドラッグでスクロール（離すと慣性）。短いクリック・ダブルクリックはセル側で効く。
+            .scroll_source(egui::scroll_area::ScrollSource::ALL)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(STRIP_GAP);
@@ -520,8 +548,9 @@ impl NekoviewApp {
                 }
                 self.persist_state();
             }
+            self.draw_thumb_size_slider(ui);
         });
-        let cell_h = self.config.thumb_size as f32;
+        let cell_h = thumb_size(self.detail_mode.thumb_px, self.config.thumb_size as f32);
         let cell_w = (cell_h / std::f32::consts::SQRT_2).round();
         let label_h = 16.0;
         let gap = 8.0;
@@ -534,6 +563,7 @@ impl NekoviewApp {
         let mut wanted: Vec<(usize, String)> = Vec::new();
         egui::ScrollArea::vertical()
             .id_salt(("detail_pages", path))
+            .scroll_source(egui::scroll_area::ScrollSource::ALL)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Grid::new("detail_pages_grid").num_columns(cols).spacing([gap, gap]).show(ui, |ui| {
@@ -595,6 +625,33 @@ impl NekoviewApp {
         }
         if let Some(pos) = opened {
             self.detail_open_at(path, &list[pos].entry_name);
+        }
+    }
+
+    /// 内部サムネの大きさのスライダー（無段階、最小48px〜カードのサムネ設定）。数値はすぐ変わるが、
+    /// 格子の並べ直しは動かすのをやめて `THUMB_DEBOUNCE` 経ってから。最大にしたら「カード設定に追従」（None）で保存する。
+    fn draw_thumb_size_slider(&mut self, ui: &mut egui::Ui) {
+        let card_px = self.config.thumb_size as f32;
+        let (min, max) = thumb_range(card_px);
+        let applied = thumb_size(self.detail_mode.thumb_px, card_px);
+        let mut v = self.detail_mode.thumb_draft.map_or(applied, |(d, _)| d);
+        ui.add_space(12.0);
+        ui.label(i18n::t().detail_mode_thumb_size_label());
+        let r = ui.add_enabled(min < max, egui::Slider::new(&mut v, min..=max).show_value(false))
+            .on_hover_text(i18n::t().detail_mode_thumb_size_hint());
+        ui.label(format!("{} px", v.round() as i32));
+        if r.changed() {
+            self.detail_mode.thumb_draft = Some((v, std::time::Instant::now()));
+        }
+        if let Some((d, at)) = self.detail_mode.thumb_draft {
+            let waited = at.elapsed();
+            if waited >= THUMB_DEBOUNCE {
+                self.detail_mode.thumb_draft = None;
+                self.detail_mode.thumb_px = (d.round() < max).then_some(d.round());
+                self.persist_state();
+            } else {
+                ui.ctx().request_repaint_after(THUMB_DEBOUNCE - waited);
+            }
         }
     }
 
@@ -955,6 +1012,26 @@ mod tests {
         assert_eq!(initial_selector(&list, None, false), (0, None));
         // 反映させない設定: 先頭から始めるが、しおりの印の位置は返す
         assert_eq!(initial_selector(&list, Some("a/03.jpg"), true), (0, Some(2)));
+    }
+
+    #[test]
+    fn thumb_size_stays_between_min_and_card_size_and_never_inverts() {
+        assert_eq!(thumb_size(None, 256.0), 256.0);
+        assert_eq!(thumb_size(Some(100.0), 256.0), 100.0);
+        assert_eq!(thumb_size(Some(10.0), 256.0), THUMB_MIN_PX);
+        // カード設定が下がったら、保存値は最大に収まる
+        assert_eq!(thumb_size(Some(200.0), 128.0), 128.0);
+        // カード設定が最小より小さくても、最小と最大が逆転しない
+        assert_eq!(thumb_range(40.0), (40.0, 40.0));
+        assert_eq!(thumb_size(Some(10.0), 40.0), 40.0);
+    }
+
+    #[test]
+    fn thumb_px_round_trips_and_empty_means_follow_card() {
+        let st = DetailModeState { thumb_px: Some(120.0), ..Default::default() };
+        assert_eq!(DetailModeState::from_state_str(&st.as_state_str()).thumb_px, Some(120.0));
+        assert_eq!(DetailModeState::from_state_str(&DetailModeState::default().as_state_str()).thumb_px, None);
+        assert_eq!(DetailModeState::from_state_str("0.4,0.6,120,0.5,1").thumb_px, None);
     }
 
     #[test]

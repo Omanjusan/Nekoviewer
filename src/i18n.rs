@@ -2704,6 +2704,26 @@ impl Lang {
         }
     }
 
+    /// 詳細モード: 内部サムネの大きさのスライダー。
+    pub fn detail_mode_thumb_size_label(self) -> &'static str {
+        match self {
+            Lang::Japanese => "大きさ",
+            Lang::English  => "Size",
+            Lang::Chinese  => "大小",
+        }
+    }
+
+    pub fn detail_mode_thumb_size_hint(self) -> &'static str {
+        match self {
+            Lang::Japanese => "内部サムネの表示の大きさ。最大はカードのサムネ設定、最小は48px。\n\
+                              動かすのをやめて少し経ってから並べ直す。いちばん右にするとカードの設定に追従する。",
+            Lang::English  => "Display size of the page thumbnails. The maximum is the card thumbnail setting, the minimum 48 px.\n\
+                              The grid is rearranged shortly after you stop moving it. At the far right it follows the card setting.",
+            Lang::Chinese  => "内页缩略图的显示大小。最大为卡片缩略图设置，最小为 48px。\n\
+                              停止拖动片刻后重新排列。拖到最右侧时跟随卡片设置。",
+        }
+    }
+
     /// 詳細モード: 左ペインの移動ボタンのホバー。
     pub fn detail_mode_nav_first(self) -> &'static str {
         match self {
