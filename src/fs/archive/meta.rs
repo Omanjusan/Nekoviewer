@@ -602,6 +602,64 @@ fn read_zip_bundle_slow<R: std::io::Read + std::io::Seek>(mut file: R, file_size
     Some((out, timing))
 }
 
+/// 7z・tar の画像の表（エントリ名 → 生バイト列）。ワーカーに `FileCacheEntry::Extracted` として渡せる形。
+#[cfg(any(feature = "fmt-7z", feature = "fmt-tar"))]
+pub type ExtractedImages = std::collections::HashMap<String, Vec<u8>>;
+
+/// 詳細の元になりうる名前（info.txt・ComicInfo.xml・meta.json・付属テキスト）。`plan_entries` の分類と同じ。
+#[cfg(any(feature = "fmt-7z", feature = "fmt-tar"))]
+fn is_detail_candidate_name(name: &str) -> bool {
+    base_name(name).eq_ignore_ascii_case("info.txt") || is_comic_info_name(name) || is_meta_json_name(name) || is_detail_text_name(name)
+}
+
+/// 7z・tar（ソリッド扱い）を1回だけ通し読みして、詳細（zip と同じ `ZipBundle`。zipコメントは無い）と、
+/// 画像の表を同時に返す。7z はエントリを1件だけ取り出すとブロックの先頭からの再展開になるので、
+/// 詳細モードではページのサムネもメタもこの1回で拾う。開けなければ None。
+/// 詳細の候補は1件 `META_JSON_LIMIT` までだけ持ち（宣言サイズは信用しない）、分類と組み立ては zip と共通（`plan_entries`・`assemble_bundle`）。
+#[cfg(any(feature = "fmt-7z", feature = "fmt-tar"))]
+pub fn read_solid_bundle(path: &Path) -> Option<(ZipBundle, ExtractedImages)> {
+    use std::io::Read;
+    let mut names: Vec<String> = Vec::new();
+    let mut candidates: std::collections::HashMap<usize, Vec<u8>> = std::collections::HashMap::new();
+    let mut images = ExtractedImages::new();
+    let opened = {
+        let mut push = |name: &str, r: &mut dyn Read| {
+            let i = names.len();
+            names.push(name.to_owned());
+            if super::detect::is_image_entry_raw(name.as_bytes()) {
+                let mut buf = Vec::new();
+                if r.read_to_end(&mut buf).is_ok() {
+                    images.insert(name.to_owned(), buf);
+                }
+            } else if is_detail_candidate_name(name) {
+                let mut buf = Vec::new();
+                let _ = (&mut *r).take(META_JSON_LIMIT).read_to_end(&mut buf);
+                // ソリッドのストリームの位置を合わせるため、残りも読み切る。
+                let _ = std::io::copy(r, &mut std::io::sink());
+                candidates.insert(i, buf);
+            } else {
+                let _ = std::io::copy(r, &mut std::io::sink());
+            }
+        };
+        match super::detect_format(path) {
+            #[cfg(feature = "fmt-7z")]
+            super::ArchiveFormat::SevenZ => super::sevenz::for_each_file_7z(path, &mut push),
+            #[cfg(feature = "fmt-tar")]
+            super::ArchiveFormat::Tar => super::tar::for_each_file_tar(path, &mut push),
+            super::ArchiveFormat::Zip => false,
+        }
+    };
+    if !opened {
+        return None;
+    }
+    let plan = plan_entries(names.iter().map(|n| Some(n.as_str())));
+    let bundle = assemble_bundle(&plan, b"", |i, limit| Fetched::Data {
+        name_raw: names[i].as_bytes().to_vec(),
+        bytes: candidates.get(&i).map(|b| b[..b.len().min(limit as usize)].to_vec()),
+    })?;
+    Some((bundle, images))
+}
+
 /// zip/cbz のタグ取得の元（`read_zip_bundle` の一部）。zipとして開けなければ None。
 pub fn read_zip_tag_sources(path: &Path) -> Option<TagSourceFiles> {
     read_zip_bundle(path).map(|b| b.tag)
@@ -661,6 +719,62 @@ pub fn read_detail(path: &Path) -> Option<DetailMeta> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// 7z・tar の通し読み: 画像の表（3枚）と、ComicInfo・meta.json・info.txt の詳細が同時に取れる。
+    #[cfg(any(feature = "fmt-7z", feature = "fmt-tar"))]
+    fn check_solid_bundle(path: &Path) {
+        let (b, images) = read_solid_bundle(path).expect("opens");
+        assert_eq!(images.len(), 3);
+        assert!(images.contains_key("book/a.png") && images.contains_key("book/c.png"));
+        assert_eq!(b.image_count, 3);
+        assert_eq!(b.detail.comic_info.as_ref().and_then(|c| c.get("Title")), Some("Solid Title"));
+        assert!(b.detail.meta_json.as_deref().is_some_and(|j| j.contains("JP Title")));
+        assert_eq!(b.detail.info_rating, Some(450));
+        // info.txt は付属テキストとしても拾う（zip と同じ）
+        assert!(b.detail.nfo.iter().any(|n| n.name == "info.txt"));
+        assert!(b.detail.comment.is_empty());
+    }
+
+    #[cfg(feature = "fmt-7z")]
+    #[test]
+    fn solid_bundle_reads_images_and_detail_from_7z() {
+        use crate::fs::archive::test_fixtures as fx;
+        let dir = fx::temp_dir("solid7z");
+        let p = dir.join("t.7z");
+        fx::make_7z(&p, &fx::sample_entries());
+        check_solid_bundle(&p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "fmt-tar")]
+    #[test]
+    fn solid_bundle_reads_images_and_detail_from_tar() {
+        use crate::fs::archive::test_fixtures as fx;
+        let dir = fx::temp_dir("solidtar");
+        let p = dir.join("t.tar");
+        fx::make_tar(&p, &fx::sample_entries());
+        check_solid_bundle(&p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(feature = "fmt-7z", feature = "fmt-tar"))]
+    #[test]
+    fn solid_bundle_skips_zip_and_gives_no_images_for_a_broken_7z() {
+        use crate::fs::archive::test_fixtures as fx;
+        let dir = fx::temp_dir("solidbad");
+        // zip（とみなされるもの）は対象外
+        let z = dir.join("x.zip");
+        std::fs::write(&z, b"not an archive").unwrap();
+        assert!(read_solid_bundle(&z).is_none());
+        // 署名だけ7zの壊れたファイル: 開けないか、開けても画像は無い
+        #[cfg(feature = "fmt-7z")]
+        {
+            let p = dir.join("broken.7z");
+            std::fs::write(&p, [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0, 4, 1, 2, 3]).unwrap();
+            assert!(read_solid_bundle(&p).is_none_or(|(_, m)| m.is_empty()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn page_count_text_hides_zero_and_caps_at_999() {

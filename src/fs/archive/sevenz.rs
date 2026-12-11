@@ -85,6 +85,25 @@ pub fn extract_all_images_7z<R: Read + Seek>(source: R) -> HashMap<String, Vec<u
     out
 }
 
+/// 7z の全ファイル（ディレクトリ・中身の無いものを除く）を、格納順に1回だけ読む（ソリッドなので、1件ずつ
+/// 取り出すより安い）。`f(名前, 中身)`。名前は `extract_all_images_7z` の表のキーと同じ。開けなければ false。
+/// 詳細モードが、画像の表とメタ（ComicInfo・meta.json・付属テキスト）を同時に拾うのに使う（`meta::read_solid_bundle`）。
+pub(crate) fn for_each_file_7z(path: &Path, f: &mut dyn FnMut(&str, &mut dyn Read)) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut reader) = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty()) else {
+        return false;
+    };
+    let _ = reader.for_each_entries(&mut |entry: &sevenz_rust2::ArchiveEntry, r: &mut dyn Read| {
+        if !entry.is_directory && entry.has_stream {
+            f(&entry.name, r);
+        }
+        Ok(true)
+    });
+    true
+}
+
 /// ディスク上の7zファイルを開いて `extract_all_images_7z` を実行する
 pub fn extract_all_images_7z_path(path: &Path) -> HashMap<String, Vec<u8>> {
     let Ok(file) = std::fs::File::open(path) else {

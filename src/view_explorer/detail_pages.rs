@@ -7,12 +7,18 @@
 //!   同時 `MAX_INFLIGHT` 件までに抑えて要求する（速いスクロールで古い要求が溜まらないように）。
 //! - 左ペインの大きい画像は、ペインの大きさでデコードする（1スレッドの別ワーカー。結果をサムネと区別するため）。
 //! - メモリに置くだけ（ディスクに残さない）。選択中のアーカイブの前後 `KEEP_NEIGHBORS` 件の分だけ残し、範囲外は捨てる。
+//! - 7z・tar（ソリッド扱い）は、詳細モードが1回だけ通し読みした画像の表（`set_extracted`）を、要求に共有で渡す
+//!   （`FileCacheEntry::Extracted`）。ワーカーのスレッドごとに展開し直さない。表が届くまでは要求を出さない。
+//!   表はメモリを食うので、選択中のアーカイブの分だけ持つ（作ったサムネは前後の分も残す）。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-use crate::cache::{spawn_entry_thumb_worker, EntryThumbRequest, EntryThumbResult};
+use crate::cache::{spawn_entry_thumb_worker, EntryThumbRequest, EntryThumbResult, FileCacheEntry};
+
+/// 7z・tar の画像の表（エントリ名 → 生バイト列）。
+pub(super) type ExtractedMap = std::sync::Arc<HashMap<String, Vec<u8>>>;
 use crate::types::ReaderSortKey;
 
 /// 同時に要求しておく内部サムネの上限（1アーカイブあたり）。
@@ -42,6 +48,10 @@ pub(super) enum PageList {
 
 struct ArchivePages {
     list: PageList,
+    /// 7z・tar。画像の表が届くまでサムネ・大きい画像を要求しない。
+    solid: bool,
+    /// 7z・tar の画像の表（選択中のアーカイブだけ持つ）。
+    extracted: Option<ExtractedMap>,
     /// 作れたサムネ（失敗は None）。キーは `original_index`。
     thumbs: HashMap<usize, Option<egui::TextureHandle>>,
     pending: HashSet<usize>,
@@ -90,9 +100,14 @@ impl DetailPages {
         Self { thumb_tx, thumb_rx, big_tx, big_rx, archives: HashMap::new(), big: None }
     }
 
-    /// ワーカーの結果を受け取り、範囲外のアーカイブを捨てる。毎フレーム呼ぶ。
-    pub(super) fn pump(&mut self, ctx: &egui::Context, keep: &HashSet<PathBuf>) {
+    /// ワーカーの結果を受け取り、範囲外のアーカイブを捨てる。7z・tar の画像の表は選択中（`current`）の分だけ残す。毎フレーム呼ぶ。
+    pub(super) fn pump(&mut self, ctx: &egui::Context, keep: &HashSet<PathBuf>, current: &Path) {
         self.archives.retain(|p, _| keep.contains(p));
+        for (p, a) in self.archives.iter_mut() {
+            if p != current {
+                a.extracted = None;
+            }
+        }
         while let Ok(r) = self.thumb_rx.try_recv() {
             let Some(a) = self.archives.get_mut(&r.archive_path) else { continue };
             if !a.pending.remove(&r.original_index) {
@@ -122,8 +137,8 @@ impl DetailPages {
         }
     }
 
-    /// ページ一覧（無ければ別スレッドで作り始める）。`sort` はビューアーを開くときと同じもの。
-    pub(super) fn list(&mut self, ctx: &egui::Context, path: &Path, sort: Option<(ReaderSortKey, bool)>) -> &PageList {
+    /// ページ一覧（無ければ別スレッドで作り始める）。`sort` はビューアーを開くときと同じもの。`solid` は 7z・tar。
+    pub(super) fn list(&mut self, ctx: &egui::Context, path: &Path, sort: Option<(ReaderSortKey, bool)>, solid: bool) -> &PageList {
         &self.archives.entry(path.to_path_buf()).or_insert_with(|| {
             let (tx, rx) = mpsc::channel();
             let p = path.to_path_buf();
@@ -132,8 +147,29 @@ impl DetailPages {
                 let _ = tx.send(ordered_pages(&p, sort));
                 ctx.request_repaint();
             });
-            ArchivePages { list: PageList::Loading(rx), thumbs: HashMap::new(), pending: HashSet::new() }
+            ArchivePages { list: PageList::Loading(rx), solid, extracted: None, thumbs: HashMap::new(), pending: HashSet::new() }
         }).list
+    }
+
+    /// 7z・tar の画像の表を渡す（詳細モードの通し読みが終わったとき）。一覧がまだ無いアーカイブなら何もしない。
+    pub(super) fn set_extracted(&mut self, path: &Path, map: ExtractedMap) {
+        if let Some(a) = self.archives.get_mut(path) {
+            a.extracted = Some(map);
+        }
+    }
+
+    /// 7z・tar で、画像の表を待っている（通し読みの途中）。
+    pub(super) fn waiting_extract(&self, path: &Path) -> bool {
+        self.archives.get(path).is_some_and(|a| a.solid && a.extracted.is_none())
+    }
+
+    /// 要求に添える共有データ（7z・tar の表）。zip は None（ワーカーがディスクから読む）。
+    /// 7z・tar で表がまだ無ければ `Err`（要求を出さない）。
+    fn shared_entry(&self, path: &Path) -> Result<Option<FileCacheEntry>, ()> {
+        match self.archives.get(path) {
+            Some(a) if a.solid => a.extracted.clone().map(|m| Some(FileCacheEntry::Extracted(m))).ok_or(()),
+            _ => Ok(None),
+        }
     }
 
     /// 作れたサムネ。`Some(None)` は作れなかった。
@@ -143,6 +179,7 @@ impl DetailPages {
 
     /// まだ無いサムネを要求する（`wanted` は見えている順）。同時 `MAX_INFLIGHT` 件まで。
     pub(super) fn request_thumbs(&mut self, path: &Path, wanted: &[(usize, String)], edge: u32) {
+        let Ok(shared) = self.shared_entry(path) else { return };
         let Some(a) = self.archives.get_mut(path) else { return };
         for (idx, entry_name) in wanted {
             if a.pending.len() >= MAX_INFLIGHT {
@@ -157,7 +194,7 @@ impl DetailPages {
                 original_index: *idx,
                 is_raw_file: false,
                 edge,
-                file_cache_entry: None,
+                file_cache_entry: shared.clone(),
             };
             if self.thumb_tx.send(req).is_ok() {
                 a.pending.insert(*idx);
@@ -171,13 +208,17 @@ impl DetailPages {
         let same_page = self.big.as_ref().is_some_and(|b| b.path == path && b.original_index == page.original_index);
         let same_edge = self.big.as_ref().is_some_and(|b| b.edge == edge);
         if !(same_page && same_edge) {
+            // 7z・tar で表がまだ無ければ、届くまで要求しない（サムネの引き伸ばしで待つ）。
+            let Ok(shared) = self.shared_entry(path) else {
+                return (None, false);
+            };
             let req = EntryThumbRequest {
                 archive_path: path.to_path_buf(),
                 entry_name: page.entry_name.clone(),
                 original_index: page.original_index,
                 is_raw_file: false,
                 edge,
-                file_cache_entry: None,
+                file_cache_entry: shared,
             };
             let _ = self.big_tx.send(req);
             let keep_tex = if same_page { self.big.take().and_then(|b| b.tex) } else { None };
@@ -224,6 +265,65 @@ mod tests {
         assert_eq!(w.len(), 5);
         assert!(!w.contains(&order[0]) && w.contains(&order[5]));
         assert!(keep_window(&[], 0, 2).is_empty());
+    }
+
+    /// 7z・tar も、ビューアーと同じ順でページ一覧が作れる（格納順 c,a,b でも、名前順なら a,b,c）。
+    #[cfg(any(feature = "fmt-7z", feature = "fmt-tar"))]
+    fn check_solid_pages(path: &Path) {
+        let asc = ordered_pages(path, None).unwrap();
+        let names: Vec<&str> = asc.iter().map(|p| p.entry_name.as_str()).collect();
+        assert_eq!(names, ["book/a.png", "book/b.png", "book/c.png"]);
+        let desc = ordered_pages(path, Some((ReaderSortKey::Name, false))).unwrap();
+        assert_eq!(desc.first().map(|p| p.entry_name.as_str()), Some("book/c.png"));
+    }
+
+    #[cfg(feature = "fmt-7z")]
+    #[test]
+    fn pages_of_a_7z_follow_the_viewer_order() {
+        use crate::fs::archive::test_fixtures as fx;
+        let dir = fx::temp_dir("pages7z");
+        let p = dir.join("t.7z");
+        fx::make_7z(&p, &fx::sample_entries());
+        check_solid_pages(&p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "fmt-tar")]
+    #[test]
+    fn pages_of_a_tar_follow_the_viewer_order() {
+        use crate::fs::archive::test_fixtures as fx;
+        let dir = fx::temp_dir("pagestar");
+        let p = dir.join("t.tar");
+        fx::make_tar(&p, &fx::sample_entries());
+        check_solid_pages(&p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 通し読みで作った画像の表を要求に添えると、ワーカーがそこからサムネを作る（ディスクを読み直さない）。
+    /// アーカイブのファイルを消してから要求しても作れることで、表だけで足りていることを確かめる。
+    #[cfg(feature = "fmt-7z")]
+    #[test]
+    fn worker_makes_thumbnails_from_the_shared_map_of_a_7z() {
+        use crate::fs::archive::test_fixtures as fx;
+        let dir = fx::temp_dir("worker7z");
+        let p = dir.join("t.7z");
+        fx::make_7z(&p, &fx::sample_entries());
+        let (_, map) = crate::fs::archive::meta::read_solid_bundle(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        let (tx, rx) = spawn_entry_thumb_worker(image::imageops::FilterType::Triangle, 1, egui::Context::default());
+        tx.send(EntryThumbRequest {
+            archive_path: p.clone(),
+            entry_name: "book/a.png".into(),
+            original_index: 0,
+            is_raw_file: false,
+            edge: 16,
+            file_cache_entry: Some(FileCacheEntry::Extracted(std::sync::Arc::new(map))),
+        })
+        .unwrap();
+        let r = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("result");
+        let img = r.rgba.expect("thumbnail");
+        assert!(img.width() <= 16 && img.height() <= 16 && img.height() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// ビューアーと同じ順（ここでは名前の降順を指定）で並び、original_index が引ける。

@@ -114,6 +114,28 @@ pub fn extract_all_images_tar<R: Read>(source: R) -> HashMap<String, Vec<u8>> {
     out
 }
 
+/// tar（raw/gzip ほか）の全ファイル（ディレクトリを除く）を、格納順に1回だけ読む。`f(名前, 中身)`。
+/// 名前は `extract_all_images_tar` の表のキーと同じ。開けなければ false。
+/// 詳細モードが、画像の表とメタを同時に拾うのに使う（`meta::read_solid_bundle`）。
+pub(crate) fn for_each_file_tar(path: &Path, f: &mut dyn FnMut(&str, &mut dyn Read)) -> bool {
+    let Some(reader) = open_reader(path) else {
+        return false;
+    };
+    let mut archive = tar::Archive::new(reader);
+    let Ok(entries) = archive.entries() else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(mut entry) = entry else { continue };
+        if entry.header().entry_type().is_dir() {
+            continue;
+        }
+        let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+        f(&name, &mut entry);
+    }
+    true
+}
+
 /// ディスク上の tar ファイル(raw/gzip)を開いて `extract_all_images_tar` を実行する
 pub fn extract_all_images_tar_path(path: &Path) -> HashMap<String, Vec<u8>> {
     let Some(reader) = open_reader(path) else {

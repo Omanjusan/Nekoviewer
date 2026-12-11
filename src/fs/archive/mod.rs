@@ -17,6 +17,8 @@ mod tar;
 mod zip;
 // 末尾だけを読む中央ディレクトリの自前解析（HDDの冷たい状態でのzipオープンの近道。meta.rs の read_zip_bundle が使う）。
 pub(crate) mod zip_cd;
+#[cfg(test)]
+pub(crate) mod test_fixtures;
 
 // 既存の呼び出し元が使う `crate::fs::archive::NAME` パスを維持するための再エクスポート。
 pub use decode::decode_image_bytes;

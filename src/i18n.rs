@@ -2907,6 +2907,15 @@ impl Lang {
         }
     }
 
+    /// 詳細モード: 7z・tar を通し読みしている間（右上の見出しの横）。
+    pub fn detail_mode_extracting(self) -> &'static str {
+        match self {
+            Lang::Japanese => "展開中…",
+            Lang::English  => "Extracting…",
+            Lang::Chinese  => "解压中…",
+        }
+    }
+
     /// 詳細モード: 7z・tar の内部サムネ（まだ作らない）。
     pub fn detail_mode_pages_unsupported(self) -> &'static str {
         match self {

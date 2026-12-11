@@ -10,7 +10,7 @@
 //! （`左の比,右上の比,帯の高さpx,メタの比,しおりに反映させない0|1,内部サムネpx`、帯の高さ・内部サムネが空なら既定）に保存する。
 //!
 //! 右下のメタ・タグ・原文（P2）、右上の内部サムネと左の大きい画像（P3。detail_pages.rs）は実データ。
-//! 内部サムネ・大きい画像は zip/cbz のみ（7z・tar はP7まで未対応の表示）。
+//! zip/cbz は必要なエントリだけを読む。7z・tar は1回だけ通し読みして、メタと画像の表を同時に拾う（P7）。
 //! セレクターは、ページ一覧が届いたときにしおりの位置から始める（P4）。内部サムネのダブルクリックで、
 //! そのページ（エントリ名で指定）からビューアーを開く。しおりより優先する（`open_at_entry`）。
 
@@ -82,6 +82,32 @@ struct Selector {
     /// 次の描画で、右上の格子をセレクターの位置までスクロールする。
     scroll: bool,
 }
+
+/// 詳細モードでの読み方。zip は対象だけを読み、7z・tar は1回だけ通し読みする。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DetailSource {
+    Zip,
+    /// 7z・tar（ソリッド扱い）。
+    Solid,
+    /// 対応外（7z・tar の機能を外したビルドなど）。
+    None,
+}
+
+fn detail_source(path: &std::path::Path) -> DetailSource {
+    if path.is_dir() {
+        return DetailSource::None;
+    }
+    match crate::fs::archive::detect_format(path) {
+        crate::fs::archive::ArchiveFormat::Zip => DetailSource::Zip,
+        #[cfg(feature = "fmt-7z")]
+        crate::fs::archive::ArchiveFormat::SevenZ => DetailSource::Solid,
+        #[cfg(feature = "fmt-tar")]
+        crate::fs::archive::ArchiveFormat::Tar => DetailSource::Solid,
+    }
+}
+
+/// 7z・tar の通し読みを始めるまでの待ち（帯の選択を素早く切り替えたとき、選ぶたびに全体を展開しないように）。
+const SOLID_READ_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// 一覧が届いたときのセレクターの位置と、しおりの位置（印に使う）。しおりのエントリが一覧に無い、
 /// または「しおりに反映させない」（`ignore`）なら先頭から。
@@ -233,10 +259,11 @@ impl NekoviewApp {
 
         let mut pages = self.detail_mode.pages.take()
             .unwrap_or_else(|| DetailPages::new(self.config.thumb_filter.to_image_filter(), ui.ctx()));
-        pages.pump(ui.ctx(), &self.detail_keep_window(idx, &path));
-        let view = if meta::detail_supported(&path) {
+        pages.pump(ui.ctx(), &self.detail_keep_window(idx, &path), &path);
+        let source = detail_source(&path);
+        let view = if source != DetailSource::None {
             let (saved, default) = self.archive_open_sort(&path);
-            match pages.list(ui.ctx(), &path, saved.or(default)) {
+            match pages.list(ui.ctx(), &path, saved.or(default), source == DetailSource::Solid) {
                 PageList::Loading(_) => PagesView::Loading,
                 PageList::Failed => PagesView::Failed,
                 PageList::Ready(list) => PagesView::Ready(list.clone()),
@@ -534,6 +561,9 @@ impl NekoviewApp {
         let bookmark = self.detail_mode.selector.as_ref().and_then(|s| s.bookmark);
         ui.horizontal(|ui| {
             ui.label(i18n::t().detail_mode_pages_header(list.len()));
+            if pages.waiting_extract(path) {
+                ui.weak(i18n::t().detail_mode_extracting());
+            }
             if let Some(b) = bookmark {
                 ui.label(egui::RichText::new(format!("■ {} p.{}", i18n::t().detail_mode_bookmark(), b + 1)).color(BOOKMARK_COLOR));
             }
@@ -685,32 +715,53 @@ impl NekoviewApp {
     fn poll_detail_meta(&mut self, ctx: &egui::Context, path: &std::path::Path) {
         let stale = self.detail_mode.meta.as_ref().is_none_or(|m| m.path != path);
         if stale {
-            let rx = meta::detail_supported(path).then(|| {
-                let (tx, rx) = mpsc::channel();
-                let p = path.to_path_buf();
-                let ctx = ctx.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(meta::read_zip_bundle(&p));
-                    ctx.request_repaint();
-                });
-                rx
+            let source = detail_source(path);
+            let state = if source == DetailSource::None { MetaState::Unsupported } else { MetaState::Loading };
+            // zip はすぐ、7z・tar は同じアーカイブを `SOLID_READ_DELAY` 選び続けてから読み始める。
+            let start_at = (source != DetailSource::None).then(|| {
+                let delay = if source == DetailSource::Solid { SOLID_READ_DELAY } else { std::time::Duration::ZERO };
+                std::time::Instant::now() + delay
             });
-            let loaded = if rx.is_some() { MetaState::Loading } else { MetaState::Unsupported };
-            self.detail_mode.meta = Some(MetaLoad { path: path.to_path_buf(), rx, state: loaded });
+            self.detail_mode.meta = Some(MetaLoad { path: path.to_path_buf(), source, start_at, rx: None, state });
         }
         let Some(m) = self.detail_mode.meta.as_mut() else { return };
+        if let Some(at) = m.start_at {
+            let now = std::time::Instant::now();
+            if now < at {
+                ctx.request_repaint_after(at - now);
+                return;
+            }
+            m.start_at = None;
+            let (tx, rx) = mpsc::channel();
+            let p = path.to_path_buf();
+            let solid = m.source == DetailSource::Solid;
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let got = if solid { read_solid(&p) } else { meta::read_zip_bundle(&p).map(|b| (b, None)) };
+                let _ = tx.send(got);
+                ctx.request_repaint();
+            });
+            m.rx = Some(rx);
+        }
         let Some(rx) = &m.rx else { return };
         let got = match rx.try_recv() {
             Ok(r) => Some(r),
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => Some(None),
         };
-        if let Some(bundle) = got {
-            m.rx = None;
-            m.state = match bundle {
-                Some(b) => MetaState::Loaded(Box::new(LoadedMeta::from_bundle(b))),
-                None => MetaState::Unreadable,
-            };
+        let Some(got) = got else { return };
+        m.rx = None;
+        let mut extracted = None;
+        m.state = match got {
+            Some((b, map)) => {
+                extracted = map;
+                MetaState::Loaded(Box::new(LoadedMeta::from_bundle(b)))
+            }
+            None => MetaState::Unreadable,
+        };
+        // 7z・tar は、同じ通し読みで作った画像の表を内部サムネ・大きい画像にも渡す（ワーカーが展開し直さない）。
+        if let (Some(map), Some(pages)) = (extracted, self.detail_mode.pages.as_mut()) {
+            pages.set_extracted(path, map);
         }
     }
 
@@ -816,8 +867,25 @@ pub(super) enum MetaState {
 
 pub(super) struct MetaLoad {
     path: PathBuf,
-    rx: Option<mpsc::Receiver<Option<ZipBundle>>>,
+    source: DetailSource,
+    /// 読み始める時刻（7z・tar は少し待つ）。読み始めたら None。
+    start_at: Option<std::time::Instant>,
+    /// 結果: 詳細と、7z・tar なら画像の表。
+    rx: Option<mpsc::Receiver<Option<(ZipBundle, Option<detail_pages::ExtractedMap>)>>>,
     state: MetaState,
+}
+
+/// 7z・tar を通し読みして、詳細と画像の表を返す（別スレッドで呼ぶ）。7z・tar の機能を外したビルドでは None。
+fn read_solid(path: &std::path::Path) -> Option<(ZipBundle, Option<detail_pages::ExtractedMap>)> {
+    #[cfg(any(feature = "fmt-7z", feature = "fmt-tar"))]
+    {
+        meta::read_solid_bundle(path).map(|(b, map)| (b, Some(std::sync::Arc::new(map))))
+    }
+    #[cfg(not(any(feature = "fmt-7z", feature = "fmt-tar")))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 /// 統合表を、罫線つきの2組（項目名｜値｜項目名｜値）で描く。項目名の列幅は最長の項目名に合わせ、
