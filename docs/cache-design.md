@@ -100,6 +100,11 @@ v1.1.0時点のキャッシュ層（`cache.rs` / `anim.rs` / `neko_dir.rs`）の
 [features/idle-thumb.md](features/idle-thumb.md) の「設定変更後の旧サムネの更新」に書いた。`neko_dir::thumbnail_needs_regeneration` が、
 状態と生成条件だけで「作り直す必要があるか」を返す（`Processing` は二重に始めない）。
 
+開いていないフォルダの分まで一括で作り直すのは「DBを一括更新」（[features/db-bulk-update.md](features/db-bulk-update.md)）。
+サムネは `cache::generate_thumb_into_db` で、表示用と同じ `generate_thumb` を同期で呼び、claim → finish / fail で状態を記録する。
+一括更新で開いたDBは、フォルダを終えるたびに `neko_dir::release_cache_db_if_unused` でDB一覧から外す（ほかが持っていれば残す。
+外すと、次に開くとき redb の排他で開けなくなるため）。見込みの計算や元フォルダの逆引きは `neko_dir::with_existing_cache_db` で、一覧に登録せずに読む。
+
 ### 飛び地一覧（お気に入り・検索・タグ検索・類似）のサムネ参照
 
 飛び地一覧（表示中フォルダ以外のファイルが並ぶ一覧）のサムネ要求は `ThumbRequest.db = None` で送る
