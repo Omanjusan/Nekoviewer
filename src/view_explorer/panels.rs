@@ -1102,6 +1102,8 @@ impl NekoviewApp {
             return;
         }
         self.tag_main_edit_toggle = false;
+        self.tag_edit_filter_draft.clear();
+        self.tag_edit_filter.clear();
         self.commit_tag_main_edit();
     }
 
@@ -1333,9 +1335,15 @@ impl NekoviewApp {
     /// 見分けやすくする。単一選択カテゴリはクリックで同カテゴリ内の他要素を排他的に
     /// 外し（ラジオ的挙動）、最大1個を維持する（選択中要素の再クリックで全解除＝0個に戻せる）。
     fn draw_tag_attr_edit_mode(&mut self, ui: &mut egui::Ui) {
+        // 一覧の上に固定する絞り込み（[語] [検索] [クリア]）。一覧と一緒にスクロールしない。
+        self.draw_tag_edit_filter_bar(ui);
+        let filter = self.tag_edit_filter.clone();
         egui::ScrollArea::vertical()
             .id_salt("tag_attr_edit_scroll")
             .auto_shrink([false, false])
+            // 要素が多いときのために、カードリストと同じく左ドラッグでスクロール（離すと慣性）。
+            // チップは Sense::click なので、短いクリックの選択/解除はそのまま効く。
+            .scroll_source(egui::scroll_area::ScrollSource::ALL)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let dimmed_fg = ui.visuals().text_color().gamma_multiply(0.4);
@@ -1353,14 +1361,25 @@ impl NekoviewApp {
                     })
                     .filter(|(_, _, _, elements): &(String, bool, egui::Color32, Vec<(u64, String)>)| !elements.is_empty())
                     .collect();
-                for (cat_idx, (cat_name, single_select, cat_color, elements)) in categories.iter().enumerate() {
-                    if cat_idx > 0 {
+                if !filter.is_empty() && !categories.iter().any(|(c, _, _, els)| tag_filter_hits(&filter, c, els).next().is_some()) {
+                    ui.weak(i18n::t().tag_edit_filter_no_match());
+                }
+                let mut drawn_any = false;
+                for (cat_name, single_select, cat_color, elements) in categories.iter() {
+                    // 絞り込み中は、当たった要素だけを出す（カテゴリ名に当たれば、そのカテゴリは全部）。
+                    // 単一選択の排他は、絞り込みに関係なくカテゴリの全要素に対して行う（`elements` のまま）。
+                    let shown: Vec<&(u64, String)> = tag_filter_hits(&filter, cat_name, elements).collect();
+                    if shown.is_empty() {
+                        continue;
+                    }
+                    if drawn_any {
                         ui.add_space(8.0);
                     }
+                    drawn_any = true;
                     ui.label(egui::RichText::new(cat_name).strong().color(*cat_color));
                     let full_w = ui.available_width();
                     ui.horizontal_wrapped(|ui| {
-                        for (elem_id, elem_name) in elements {
+                        for (elem_id, elem_name) in shown {
                             let selected = self.tag_attr_selected.contains(elem_id);
                             // 選択済みはカテゴリ色でハイライトし、どのカテゴリのタグか
                             // ひと目でわかるようにする。非選択は文字を暗転させる。
@@ -1388,6 +1407,30 @@ impl NekoviewApp {
                     });
                 }
             });
+    }
+
+    /// タグ編集モードの絞り込みの行: [語の入力] [検索] [クリア]。Enter でも検索する。
+    /// 幅が狭いときは入力欄を縮め、ボタンは常に見える大きさを保つ。
+    fn draw_tag_edit_filter_bar(&mut self, ui: &mut egui::Ui) {
+        let t = i18n::t();
+        ui.horizontal(|ui| {
+            let btn_w = ui.spacing().interact_size.x * 2.0 + ui.spacing().item_spacing.x * 2.0 + 24.0;
+            let edit_w = (ui.available_width() - btn_w).max(60.0);
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.tag_edit_filter_draft)
+                    .hint_text(t.tag_edit_filter_hint())
+                    .desired_width(edit_w),
+            );
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button(t.tag_edit_filter_search()).clicked() || enter {
+                self.tag_edit_filter = self.tag_edit_filter_draft.trim().to_owned();
+            }
+            if ui.add_enabled(!self.tag_edit_filter_draft.is_empty() || !self.tag_edit_filter.is_empty(), egui::Button::new(t.tag_edit_filter_clear())).clicked() {
+                self.tag_edit_filter_draft.clear();
+                self.tag_edit_filter.clear();
+            }
+        });
+        ui.add_space(4.0);
     }
 
     /// 閲覧モード: 編集モードで選択済みの要素だけをフラット表示する読み取り専用表示。
@@ -4679,4 +4722,40 @@ fn tag_chip_removable(
     }
     resp.on_hover_text(text);
     (x_resp.clicked(), promote)
+}
+
+/// タグ編集モードの絞り込みで出す要素。語が空なら全部。カテゴリ名に当たればそのカテゴリは全部、
+/// それ以外は要素名（`A|B|C` の別名まとめも、そのままの文字列で）に当たったものだけ。大文字小文字は区別しない。
+fn tag_filter_hits<'a>(filter: &str, category: &str, elements: &'a [(u64, String)]) -> impl Iterator<Item = &'a (u64, String)> {
+    let q = filter.to_lowercase();
+    let all = q.is_empty() || category.to_lowercase().contains(&q);
+    elements.iter().filter(move |(_, name)| all || name.to_lowercase().contains(&q))
+}
+
+#[cfg(test)]
+mod tag_edit_filter_tests {
+    use super::tag_filter_hits;
+
+    fn els() -> Vec<(u64, String)> {
+        vec![(1, "Sailor|セーラー服".into()), (2, "Glasses".into()), (3, "ポニーテール".into())]
+    }
+
+    #[test]
+    fn empty_filter_shows_everything() {
+        assert_eq!(tag_filter_hits("", "服装", &els()).count(), 3);
+    }
+
+    #[test]
+    fn element_names_match_case_insensitively_including_aliases() {
+        let e = els();
+        let ids = |q: &str| tag_filter_hits(q, "服装", &e).map(|(id, _)| *id).collect::<Vec<_>>();
+        assert_eq!(ids("glass"), vec![2]);
+        assert_eq!(ids("セーラー"), vec![1]);
+        assert_eq!(ids("なし"), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn a_category_name_hit_shows_the_whole_category() {
+        assert_eq!(tag_filter_hits("服", "服装", &els()).count(), 3);
+    }
 }

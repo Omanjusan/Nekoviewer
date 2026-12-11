@@ -2704,6 +2704,39 @@ impl Lang {
         }
     }
 
+    /// タグ編集モードの絞り込み: 入力欄の薄い案内・ボタン・該当なし。
+    pub fn tag_edit_filter_hint(self) -> &'static str {
+        match self {
+            Lang::Japanese => "タグ・カテゴリを絞り込む",
+            Lang::English  => "Filter tags / categories",
+            Lang::Chinese  => "筛选标签／分类",
+        }
+    }
+
+    pub fn tag_edit_filter_search(self) -> &'static str {
+        match self {
+            Lang::Japanese => "検索",
+            Lang::English  => "Search",
+            Lang::Chinese  => "搜索",
+        }
+    }
+
+    pub fn tag_edit_filter_clear(self) -> &'static str {
+        match self {
+            Lang::Japanese => "クリア",
+            Lang::English  => "Clear",
+            Lang::Chinese  => "清除",
+        }
+    }
+
+    pub fn tag_edit_filter_no_match(self) -> &'static str {
+        match self {
+            Lang::Japanese => "該当するタグがない",
+            Lang::English  => "No matching tags",
+            Lang::Chinese  => "没有匹配的标签",
+        }
+    }
+
     /// 詳細モード: 内部サムネの大きさのスライダー。
     pub fn detail_mode_thumb_size_label(self) -> &'static str {
         match self {
