@@ -168,6 +168,201 @@ pub(crate) fn estimate_archive_memory_pdf(
     ArchiveMemoryCheck { estimate, prepared }
 }
 
+// ---------------------------------------------------------------------------
+// 高速経路: ページ全面を覆う埋め込み画像1枚を、描画せずに取り出す
+// ---------------------------------------------------------------------------
+
+/// 高速経路で取り出したページ画像。
+pub(crate) enum FastPageImage {
+    /// DCT（JPEG）のストリームそのもの。無変換で既存のデコーダへ渡す。
+    Jpeg(Vec<u8>),
+    /// Flate 等を展開した 8bit の Gray/RGB 画素。
+    Pixels(image::DynamicImage),
+}
+
+/// 画像がページを覆っているとみなす許容差（ページの幅・高さに対する割合）。スキャナの丸め誤差を吸収する。
+const COVER_TOLERANCE: f64 = 0.01;
+
+/// 2次元アフィン変換 [a b c d e f]（PDFの行ベクトル規約: p' = p × M）。
+type Affine = [f64; 6];
+
+/// `first` を適用してから `then` を適用する変換。PDFの `cm` は「新CTM = M × 旧CTM」なので compose(M, 旧CTM)。
+fn compose(first: &Affine, then: &Affine) -> Affine {
+    let [a, b, c, d, e, f] = *first;
+    let [a2, b2, c2, d2, e2, f2] = *then;
+    [
+        a * a2 + b * c2,
+        a * b2 + b * d2,
+        c * a2 + d * c2,
+        c * b2 + d * d2,
+        e * a2 + f * c2 + e2,
+        e * b2 + f * d2 + f2,
+    ]
+}
+
+/// ページの内容ストリームが「画像を1枚描くだけ」なら、その画像の名前と描画時の変換を返す。
+///
+/// 許す演算子は `q` `Q` `cm` `Do` だけ（文字・図形・色設定などが1つでもあれば描画経路へ）。
+/// `Do` が2回以上ある（複数画像・同じ画像の重ね描き）場合も描画経路へ。
+fn single_image_draw(page: &hayro::hayro_syntax::page::Page<'_>) -> Option<(Vec<u8>, Affine)> {
+    use hayro::hayro_syntax::object::{Name, Object};
+    const IDENTITY: Affine = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut ctm = IDENTITY;
+    let mut stack: Vec<Affine> = Vec::new();
+    let mut found: Option<(Vec<u8>, Affine)> = None;
+    let mut ops = page.operations();
+    while let Some(op) = ops.next() {
+        match &**op.operator {
+            b"q" => stack.push(ctm),
+            b"Q" => ctm = stack.pop()?,
+            b"cm" => {
+                let nums: Vec<f64> = op
+                    .operands()
+                    .map(|o| match o {
+                        Object::Number(n) => Some(n.as_f64()),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?;
+                let m: Affine = nums.try_into().ok()?;
+                ctm = compose(&m, &ctm);
+            }
+            b"Do" => {
+                if found.is_some() {
+                    return None;
+                }
+                let mut it = op.operands();
+                let Some(Object::Name(name)) = it.next() else { return None };
+                let name: &Name<'_> = name;
+                found = Some((name.to_vec(), ctm));
+            }
+            _ => return None,
+        }
+    }
+    found
+}
+
+/// 画像の色成分数（1=Gray / 3=RGB）。Indexed・CMYK・DeviceN・Separation・Lab などは None（描画経路へ）。
+/// ICCBased は成分数だけを見て、色プロファイルは適用しない（sRGB とみなす。厳密な色は描画経路が出す）。
+fn color_components(
+    cs: Option<hayro::hayro_syntax::object::Object<'_>>,
+    page: &hayro::hayro_syntax::page::Page<'_>,
+    depth: u8,
+) -> Option<u8> {
+    use hayro::hayro_syntax::object::{Array, Object, Stream};
+    match cs? {
+        Object::Name(n) => match &*n {
+            b"DeviceRGB" | b"CalRGB" => Some(3),
+            b"DeviceGray" | b"CalGray" => Some(1),
+            // ページの ColorSpace 資源に登録された名前（/CS0 など）は1段だけ辿る。
+            _ if depth == 0 => color_components(page.resources().get_color_space(&n), page, 1),
+            _ => None,
+        },
+        Object::Array(arr) => {
+            let arr: Array<'_> = arr;
+            let mut it = arr.iter::<Object<'_>>();
+            let Some(Object::Name(kind)) = it.next() else { return None };
+            match &*kind {
+                b"CalRGB" => Some(3),
+                b"CalGray" => Some(1),
+                b"ICCBased" => {
+                    let Some(Object::Stream(icc)) = it.next() else { return None };
+                    let icc: Stream<'_> = icc;
+                    match icc.dict().get::<i64>(b"N") {
+                        Some(1) => Some(1),
+                        Some(3) => Some(3),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// ページ全面を覆う埋め込み画像1枚を取り出す。取り出せない場合は None（呼び出し側が hayro の描画へ回す）。
+///
+/// 描画経路へ回す条件（どれか1つでも当てはまれば None）:
+/// - ページに /Rotate がある
+/// - 内容ストリームに `q` `Q` `cm` `Do` 以外の演算子がある、`Do` が1回でない（`single_image_draw` 参照）
+/// - `Do` の対象が画像でない（フォームXObject経由の画像も、まずは描画経路）
+/// - 変換が回転・反転・傾きを含む、または画像がページ（クロップボックス）を覆っていない
+/// - /ImageMask・/SMask・/Mask・/Decode がある（透過・色反転は描画経路でないと正しく出ない）
+/// - フィルタが [DCTDecode] でも、[FlateDecode]/[LZWDecode]/なし でもない
+///   （JBIG2・JPX・CCITT・RunLength・多段フィルタなどは描画経路）
+/// - 色空間が Gray/RGB 系でない（CMYK・Indexed など）。Flate 等は 8bit/成分 のみ
+pub(crate) fn extract_full_page_image(page: &hayro::hayro_syntax::page::Page<'_>) -> Option<FastPageImage> {
+    use hayro::hayro_syntax::Filter;
+    use hayro::hayro_syntax::object::{Name, Object};
+    use hayro::hayro_syntax::page::Rotation;
+
+    if !matches!(page.rotation(), Rotation::None) {
+        return None;
+    }
+    let (name, ctm) = single_image_draw(page)?;
+    let [a, b, c, d, e, f] = ctm;
+    if b != 0.0 || c != 0.0 || a <= 0.0 || d <= 0.0 {
+        return None;
+    }
+    // 単位正方形の行き先とクロップボックスを比べる。
+    let crop = page.intersected_crop_box();
+    let (pw, ph) = (crop.x1 - crop.x0, crop.y1 - crop.y0);
+    let (tx, ty) = ((pw * COVER_TOLERANCE).max(1.0), (ph * COVER_TOLERANCE).max(1.0));
+    let covers = e <= crop.x0 + tx && f <= crop.y0 + ty && e + a >= crop.x1 - tx && f + d >= crop.y1 - ty;
+    if !covers {
+        return None;
+    }
+
+    // `Do` の対象名は、読み取り時にエスケープ解除済みのバイト列で持っている。
+    let name = Name::new_unescaped(&name);
+    let stream = page.resources().get_x_object(&name)?;
+    let dict = stream.dict();
+    if dict.get::<Name<'_>>(b"Subtype").as_deref() != Some(&b"Image"[..]) {
+        return None;
+    }
+    if dict.get::<bool>(b"ImageMask") == Some(true)
+        || dict.contains_key(b"SMask")
+        || dict.contains_key(b"Mask")
+        || dict.contains_key(b"Decode")
+    {
+        return None;
+    }
+    let w = u32::try_from(dict.get::<i64>(b"Width")?).ok().filter(|&v| v > 0)?;
+    let h = u32::try_from(dict.get::<i64>(b"Height")?).ok().filter(|&v| v > 0)?;
+    let comps = color_components(dict.get::<Object<'_>>(b"ColorSpace"), page, 0)?;
+
+    let filters = stream.filters();
+    match filters.as_slice() {
+        [Filter::DctDecode] => Some(FastPageImage::Jpeg(stream.raw_data().into_owned())),
+        [] | [Filter::FlateDecode] | [Filter::LzwDecode] => {
+            if dict.get::<i64>(b"BitsPerComponent") != Some(8) {
+                return None;
+            }
+            let data = stream.decoded().ok()?;
+            let need = (w as usize).checked_mul(h as usize)?.checked_mul(comps as usize)?;
+            if data.len() < need {
+                return None;
+            }
+            let px = data[..need].to_vec();
+            let img = match comps {
+                1 => image::DynamicImage::ImageLuma8(image::GrayImage::from_raw(w, h, px)?),
+                _ => image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, px)?),
+            };
+            Some(FastPageImage::Pixels(img))
+        }
+        _ => None,
+    }
+}
+
+/// 高速経路でページ画像をデコードする（JPEGは既存のデコーダ、画素はそのまま）。取り出し・デコードの
+/// どちらかに失敗したら None。Exif の向きは適用しない（PDFビューアーはPDF内のJPEGのExifを見ないため）。
+pub(crate) fn decode_fast_page(page: &hayro::hayro_syntax::page::Page<'_>) -> Option<image::DynamicImage> {
+    match extract_full_page_image(page)? {
+        FastPageImage::Jpeg(buf) => super::decode::decode_image_bytes(&buf, false),
+        FastPageImage::Pixels(img) => Some(img),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_pdf {
     //! テスト用の最小PDFを組み立てる（外部ツール不要）。xref のオフセットは正しく計算する。
@@ -192,6 +387,44 @@ pub(crate) mod test_pdf {
             format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n", objects.len() + 1).as_bytes(),
         );
         out
+    }
+
+    /// 画像XObject 1つを持つ1ページのPDF。`image_dict` は画像辞書の中身（/Length は自動で付ける）、
+    /// `content` はページの内容ストリーム、`page_extra` はページ辞書への追加（/Rotate など）。
+    pub(crate) fn image_page(image_dict: &str, image_data: &[u8], content: &str, media: (u32, u32), page_extra: &str) -> Vec<u8> {
+        let stream = |dict: &str, data: &[u8]| {
+            let mut s = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+            s.extend_from_slice(data);
+            s.extend_from_slice(b"\nendstream");
+            s
+        };
+        build(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> {page_extra} >>",
+                media.0, media.1
+            )
+            .into_bytes(),
+            stream("", content.as_bytes()),
+            stream(&format!("/Type /XObject /Subtype /Image {image_dict}"), image_data),
+        ])
+    }
+
+    /// テスト用のJPEG（左半分が赤・右半分が青）。
+    pub(crate) fn jpeg_bytes(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, _| if x < w / 2 { image::Rgb([220, 20, 20]) } else { image::Rgb([20, 20, 220]) });
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&img).unwrap();
+        out
+    }
+
+    /// zlib 圧縮（FlateDecode 用）。
+    pub(crate) fn flate(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
     }
 
     /// ベクター図形だけのページを `pages` 枚持つPDF（各ページ `w`×`h` pt、塗りつぶし矩形1つ）。
@@ -304,5 +537,141 @@ mod tests {
         let no_payload = super::super::estimate_archive_memory(&path, &entries, 64 << 20, (2, 8), 8192, 16);
         assert!(no_payload.prepared.is_none());
         assert_eq!(super::super::estimate_file_cache_bytes(&path), std::fs::metadata(&path).unwrap().len());
+    }
+
+    // --- 高速経路 ---
+
+    fn page_of(bytes: Vec<u8>) -> Pdf {
+        open_pdf(bytes.into()).expect("テスト用PDFが開ける")
+    }
+
+    const FULL: &str = "q 200 0 0 300 0 0 cm /Im0 Do Q";
+
+    #[test]
+    fn fast_path_returns_jpeg_stream_unchanged() {
+        let jpeg = test_pdf::jpeg_bytes(40, 60);
+        let pdf = page_of(test_pdf::image_page(
+            "/Width 40 /Height 60 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+            &jpeg, FULL, (200, 300), ""));
+        match extract_full_page_image(&pdf.pages()[0]) {
+            Some(FastPageImage::Jpeg(b)) => assert_eq!(b, jpeg, "JPEGは無変換"),
+            _ => panic!("JPEGで取れるはず"),
+        }
+        let img = decode_fast_page(&pdf.pages()[0]).unwrap().to_rgb8();
+        assert_eq!((img.width(), img.height()), (40, 60));
+        assert!(img.get_pixel(5, 30)[0] > 150 && img.get_pixel(35, 30)[2] > 150, "左が赤・右が青のまま");
+    }
+
+    #[test]
+    fn fast_path_decodes_flate_rgb_and_gray() {
+        let rgb: Vec<u8> = (0..4 * 2).flat_map(|i| [i as u8 * 10, 100, 200]).collect();
+        let pdf = page_of(test_pdf::image_page(
+            "/Width 4 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
+            &test_pdf::flate(&rgb), FULL, (200, 300), ""));
+        let img = decode_fast_page(&pdf.pages()[0]).unwrap();
+        assert_eq!(img.to_rgb8().into_raw(), rgb);
+
+        let gray: Vec<u8> = (0..6).map(|i| i * 40).collect();
+        let pdf = page_of(test_pdf::image_page(
+            "/Width 3 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            &gray, FULL, (200, 300), ""));
+        let img = decode_fast_page(&pdf.pages()[0]).unwrap();
+        assert!(matches!(img, image::DynamicImage::ImageLuma8(_)));
+        assert_eq!(img.to_luma8().into_raw(), gray);
+    }
+
+    #[test]
+    fn fast_path_accepts_small_scanner_rounding_and_nested_transforms() {
+        let jpeg = test_pdf::jpeg_bytes(8, 8);
+        let dict = "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode";
+        // 1%以内のはみ出し・不足は覆っているとみなす。cm は重ねがけでもよい。
+        let content = "q 2 0 0 3 0 0 cm q 100.5 0 0 99.6 -0.3 0 cm /Im0 Do Q Q";
+        let pdf = page_of(test_pdf::image_page(dict, &jpeg, content, (200, 300), ""));
+        assert!(extract_full_page_image(&pdf.pages()[0]).is_some());
+    }
+
+    #[test]
+    fn fast_path_falls_back_for_unsupported_pages() {
+        let jpeg = test_pdf::jpeg_bytes(8, 8);
+        let rgb_dct = "/Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode";
+        let cases: &[(&str, &str, &str, &str)] = &[
+            ("画像が半分しか覆わない", rgb_dct, "q 100 0 0 300 0 0 cm /Im0 Do Q", ""),
+            ("文字などの演算子がある", rgb_dct, "q 200 0 0 300 0 0 cm /Im0 Do Q BT ET", ""),
+            ("同じ画像を2回描く", rgb_dct, "q 200 0 0 300 0 0 cm /Im0 Do /Im0 Do Q", ""),
+            ("上下反転", rgb_dct, "q 200 0 0 -300 0 300 cm /Im0 Do Q", ""),
+            ("回転", rgb_dct, "q 0 300 -200 0 200 0 cm /Im0 Do Q", ""),
+            ("ページに /Rotate", rgb_dct, FULL, "/Rotate 90"),
+            ("CMYK", "/Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode", FULL, ""),
+            ("SMask つき", "/Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /SMask 5 0 R", FULL, ""),
+            ("Decode 配列", "/Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Decode [1 0 1 0 1 0]", FULL, ""),
+            ("JPX", "/Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode", FULL, ""),
+            ("多段フィルタ", "/Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/FlateDecode /DCTDecode]", FULL, ""),
+            ("Indexed", "/Width 8 /Height 8 /ColorSpace [/Indexed /DeviceRGB 1 <000000FFFFFF>] /BitsPerComponent 8 /Filter /DCTDecode", FULL, ""),
+            ("ImageMask", "/Width 8 /Height 8 /ImageMask true /BitsPerComponent 1 /Filter /DCTDecode", FULL, ""),
+        ];
+        for (label, dict, content, extra) in cases {
+            let pdf = page_of(test_pdf::image_page(dict, &jpeg, content, (200, 300), extra));
+            assert!(extract_full_page_image(&pdf.pages()[0]).is_none(), "描画経路へ回すべき: {label}");
+        }
+        // Flate で 8bit 以外・データ不足も描画経路。
+        let one_bit = page_of(test_pdf::image_page(
+            "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode",
+            &test_pdf::flate(&[0u8; 8]), FULL, (200, 300), ""));
+        assert!(extract_full_page_image(&one_bit.pages()[0]).is_none(), "1bit は描画経路");
+        let short = page_of(test_pdf::image_page(
+            "/Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
+            &test_pdf::flate(&[0u8; 10]), FULL, (200, 300), ""));
+        assert!(extract_full_page_image(&short.pages()[0]).is_none(), "データ不足は描画経路");
+        // ベクターだけのページも描画経路。
+        let vector = page_of(test_pdf::vector_pages(1, 200, 300));
+        assert!(extract_full_page_image(&vector.pages()[0]).is_none());
+    }
+
+    #[test]
+    fn fast_path_resolves_icc_and_named_color_spaces() {
+        let jpeg = test_pdf::jpeg_bytes(8, 8);
+        // ICCBased は /N で成分数を見る。ICC ストリームは中身を使わないのでダミー。
+        let icc_pdf = test_pdf::build(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> /ColorSpace << /CS0 [/ICCBased 6 0 R] >> >> >>".to_vec(),
+            format!("<< /Length {} >>\nstream\n{FULL}\nendstream", FULL.len()).into_bytes(),
+            {
+                let mut v = format!("<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /CS0 /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n", jpeg.len()).into_bytes();
+                v.extend_from_slice(&jpeg);
+                v.extend_from_slice(b"\nendstream");
+                v
+            },
+            b"<< /N 3 /Length 4 >>\nstream\nICC!\nendstream".to_vec(),
+        ]);
+        let pdf = page_of(icc_pdf);
+        assert!(matches!(extract_full_page_image(&pdf.pages()[0]), Some(FastPageImage::Jpeg(_))), "資源名→ICCBased(N=3)は高速経路");
+    }
+
+    #[test]
+    fn worker_loads_image_pdf_page_through_fast_path() {
+        // ワーカーと同じ経路（ディスクから開く→ページ取得→表示用リサイズ）。
+        let jpeg = test_pdf::jpeg_bytes(40, 60);
+        let path = write_temp("worker.pdf", &test_pdf::image_page(
+            "/Width 40 /Height 60 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+            &jpeg, FULL, (200, 300), ""));
+        let img = crate::cache::decode_full_res_static_page(&path, "0", image::imageops::FilterType::Triangle, 64 << 20, (2, 8), 64 << 20, true)
+            .expect("高速経路でページが取れる");
+        assert_eq!((img.width(), img.height()), (40, 60));
+        assert!(crate::cache::decode_full_res_static_page(&path, "1", image::imageops::FilterType::Triangle, 64 << 20, (2, 8), 64 << 20, true).is_none(), "範囲外のページ");
+    }
+
+    /// 手元のPDFの各ページが高速経路に乗るかを調べる（`NEKO_PDF_PROBE=/path/a.pdf cargo test pdf_probe -- --ignored --nocapture`）。
+    #[test]
+    #[ignore]
+    fn pdf_probe() {
+        let Ok(path) = std::env::var("NEKO_PDF_PROBE") else { return };
+        let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
+        let pdf = open_pdf(bytes).expect("開ける");
+        for (i, page) in pdf.pages().iter().enumerate() {
+            let t = std::time::Instant::now();
+            let r = decode_fast_page(page);
+            println!("p{} 高速経路={} {:?} {:.1}ms", i + 1, r.is_some(), r.map(|im| (im.width(), im.height())), t.elapsed().as_secs_f64() * 1000.0);
+        }
     }
 }

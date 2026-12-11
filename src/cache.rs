@@ -126,6 +126,9 @@ enum OpenArchive {
     /// 両 feature 無効時のみ未構築のデッドコードとして許容する。
     #[cfg_attr(not(any(feature = "fmt-7z", feature = "fmt-tar")), allow(dead_code))]
     Extracted(Arc<HashMap<String, Vec<u8>>>),
+    /// 単体PDF（解析済みの文書）。バイト列は FileCache と `Arc` で共有する。hayro の描画キャッシュは
+    /// スレッドをまたげないので、ワーカーごとに解析して持つ（解析は数十µs〜数ms）。
+    Pdf(hayro::hayro_syntax::Pdf),
     /// フォルダ（仮想アーカイブ）。状態を持たず、`entry_name`（ファイルの絶対パス文字列）を
     /// キーに都度ファイルシステムから読む。FileCacheの対象外（`estimate_file_cache_bytes`参照）。
     Folder,
@@ -149,8 +152,10 @@ fn open_archive_from_disk(path: &std::path::Path) -> Option<OpenArchive> {
             let map = Arc::new(crate::fs::archive::extract_all_images_tar_path(path));
             Some(OpenArchive::Extracted(map))
         }
-        // PDFのページ取得は描画経路の実装（Step 3）で配線する。それまではページ失敗扱い。
-        crate::fs::archive::ArchiveFormat::Pdf => None,
+        crate::fs::archive::ArchiveFormat::Pdf => {
+            let bytes: Arc<[u8]> = std::fs::read(path).ok()?.into();
+            crate::fs::archive::pdf::open_pdf(bytes).ok().map(OpenArchive::Pdf)
+        }
         crate::fs::archive::ArchiveFormat::Zip => crate::fs::archive::FastZip::open(path)
             .map(OpenArchive::Fast)
             .or_else(|| {
@@ -160,6 +165,15 @@ fn open_archive_from_disk(path: &std::path::Path) -> Option<OpenArchive> {
                     .map(OpenArchive::Disk)
             }),
     }
+}
+
+/// FileCache ヒット（丸ごと保持したバイト列）からアーカイブを開く。PDFは解析済みの文書、それ以外は zip。
+/// 形式は判定キャッシュから引くので、通常はディスクを読まない。
+fn open_archive_from_raw(path: &std::path::Path, bytes: Arc<[u8]>) -> Option<OpenArchive> {
+    if crate::fs::archive::detect_format(path) == crate::fs::archive::ArchiveFormat::Pdf {
+        return crate::fs::archive::pdf::open_pdf(bytes).ok().map(OpenArchive::Pdf);
+    }
+    zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok().map(OpenArchive::Mem)
 }
 
 impl OpenArchive {
@@ -187,6 +201,15 @@ impl OpenArchive {
             Self::Extracted(map) => {
                 let buf = map.get(entry_name)?;
                 decode_bytes_to_content(buf, entry_name, filter, cache_budget_bytes, ring_bounds, frame_hard_limit_bytes, target_size, exif_enabled)
+            }
+            Self::Pdf(pdf) => {
+                let index = crate::fs::archive::pdf::parse_page_entry_name(entry_name)?;
+                let page = pdf.pages().get(index)?;
+                let t = std::time::Instant::now();
+                // 高速経路（全面画像1枚）。取れないページの描画経路は Step 3 で配線する。
+                let img = crate::fs::archive::pdf::decode_fast_page(page)?;
+                crate::log_perf!("[perf/open] PDF p{} 高速経路 {}x{} {:.1}ms", index + 1, img.width(), img.height(), t.elapsed().as_secs_f64() * 1000.0);
+                Some(PageContent::Static(resize_for_display_with(img, filter, target_size, job_near_unity_skip())))
             }
             Self::Folder => {
                 let buf = std::fs::read(entry_name).ok()?;
@@ -388,14 +411,12 @@ pub fn spawn_worker(filter: image::imageops::FilterType, num_threads: usize, ctx
                     }
                     open_archive.as_mut().and_then(|(_, a)| a.load_page(&req.entry_name, filter, cache_budget_bytes, ring_bounds, frame_hard_limit_bytes, target_size, exif_enabled))
                 } else if let Some(FileCacheEntry::Raw(bytes)) = req.file_cache_entry {
-                    // FileCache ヒット(ZIP): メモリからアーカイブを開く
+                    // FileCache ヒット(ZIP/PDF): メモリからアーカイブを開く
                     let is_same = open_archive.as_ref().map_or(false, |(p, a)| {
-                        p == &req.archive_path && matches!(a, OpenArchive::Mem(_))
+                        p == &req.archive_path && matches!(a, OpenArchive::Mem(_) | OpenArchive::Pdf(_))
                     });
                     if !is_same {
-                        open_archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-                            .ok()
-                            .map(|a| (req.archive_path.clone(), OpenArchive::Mem(a)));
+                        open_archive = open_archive_from_raw(&req.archive_path, bytes).map(|a| (req.archive_path.clone(), a));
                     }
                     open_archive.as_mut().and_then(|(_, a)| a.load_page(&req.entry_name, filter, cache_budget_bytes, ring_bounds, frame_hard_limit_bytes, target_size, exif_enabled))
                 } else {
@@ -403,7 +424,7 @@ pub fn spawn_worker(filter: image::imageops::FilterType, num_threads: usize, ctx
                     // スレッドローカルに展開する安全弁で、通常はFileCache側の先出しにより
                     // ほぼ発生しない）
                     let is_same = open_archive.as_ref().map_or(false, |(p, a)| {
-                        p == &req.archive_path && matches!(a, OpenArchive::Disk(_) | OpenArchive::Fast(_) | OpenArchive::Extracted(_) | OpenArchive::Folder)
+                        p == &req.archive_path && matches!(a, OpenArchive::Disk(_) | OpenArchive::Fast(_) | OpenArchive::Extracted(_) | OpenArchive::Pdf(_) | OpenArchive::Folder)
                     });
                     if !is_same {
                         let t_open = std::time::Instant::now();
@@ -2429,14 +2450,12 @@ pub fn spawn_entry_thumb_worker(filter: image::imageops::FilterType, num_threads
                         a.load_page(&req.entry_name, filter, ENTRY_THUMB_RING_BUDGET_BYTES, ring_bounds, ENTRY_THUMB_FRAME_HARD_LIMIT_BYTES, target, true)
                     })
                 } else if let Some(FileCacheEntry::Raw(bytes)) = req.file_cache_entry {
-                    // FileCache ヒット(ZIP): メモリからアーカイブを開く
+                    // FileCache ヒット(ZIP/PDF): メモリからアーカイブを開く
                     let is_same = open_archive.as_ref().map_or(false, |(p, a)| {
-                        p == &req.archive_path && matches!(a, OpenArchive::Mem(_))
+                        p == &req.archive_path && matches!(a, OpenArchive::Mem(_) | OpenArchive::Pdf(_))
                     });
                     if !is_same {
-                        open_archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-                            .ok()
-                            .map(|a| (req.archive_path.clone(), OpenArchive::Mem(a)));
+                        open_archive = open_archive_from_raw(&req.archive_path, bytes).map(|a| (req.archive_path.clone(), a));
                     }
                     open_archive.as_mut().and_then(|(_, a)| {
                         a.load_page(&req.entry_name, filter, ENTRY_THUMB_RING_BUDGET_BYTES, ring_bounds, ENTRY_THUMB_FRAME_HARD_LIMIT_BYTES, target, true)
@@ -2446,7 +2465,7 @@ pub fn spawn_entry_thumb_worker(filter: image::imageops::FilterType, num_threads
                     // スレッドローカルに展開する安全弁で、通常はFileCache側の先出しにより
                     // ほぼ発生しない）
                     let is_same = open_archive.as_ref().map_or(false, |(p, a)| {
-                        p == &req.archive_path && matches!(a, OpenArchive::Disk(_) | OpenArchive::Fast(_) | OpenArchive::Extracted(_) | OpenArchive::Folder)
+                        p == &req.archive_path && matches!(a, OpenArchive::Disk(_) | OpenArchive::Fast(_) | OpenArchive::Extracted(_) | OpenArchive::Pdf(_) | OpenArchive::Folder)
                     });
                     if !is_same {
                         open_archive = open_archive_from_disk(&req.archive_path)
