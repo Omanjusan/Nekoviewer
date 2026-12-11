@@ -184,11 +184,18 @@ pub fn match_names(
         if !presence.is_present(oid, now, || probe(other) == Presence::Present) {
             continue;
         }
-        out.entry(name_of[&sid].to_owned()).or_default().push(SimilarMatch {
-            other: oid,
-            distance,
-            dismissed: dismissed.contains(&thumb_hash_store::pair(sid, oid)),
-        });
+        let is_dismissed = dismissed.contains(&thumb_hash_store::pair(sid, oid));
+        // 計測ログ（NEKO_SIMHASH_LOG 指定時だけ）。
+        crate::thumb_hash_probe::log_pair(sid, oid, distance, is_dismissed);
+        if distance <= crate::thumb_hash_probe::PARTNER_MAX_DISTANCE {
+            crate::thumb_hash_probe::log_image_with(oid, || {
+                let path = file_identity::path_of_key(&other.path_key);
+                let name = path.file_name()?.to_str()?;
+                let thumb_db = crate::cache::resolve_parent_db(&path)?;
+                crate::neko_dir::read_thumb_unchecked(&thumb_db, name).map(|(_, jpeg)| jpeg)
+            });
+        }
+        out.entry(name_of[&sid].to_owned()).or_default().push(SimilarMatch { other: oid, distance, dismissed: is_dismissed });
     }
     for matches in out.values_mut() {
         matches.sort_by_key(|m| (m.distance, m.other));

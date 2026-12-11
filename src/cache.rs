@@ -2031,7 +2031,8 @@ fn is_foreign_request(req: &ThumbRequest) -> bool {
 }
 
 /// 飛び地要求のファイルについて、親フォルダの既存サムネDBを返す。
-fn resolve_parent_db(path: &std::path::Path) -> Option<Arc<Mutex<redb::Database>>> {
+/// 「似ている画像」の計測ログ（`thumb_hash_probe`）も、相手のサムネを読むのに使う。
+pub(crate) fn resolve_parent_db(path: &std::path::Path) -> Option<Arc<Mutex<redb::Database>>> {
     let parent = path.parent()?;
     if let Ok(guard) = PARENT_DBS.lock() {
         if let Some(db) = guard.as_ref().and_then(|m| m.get(parent)) {

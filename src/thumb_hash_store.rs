@@ -242,6 +242,8 @@ pub fn hash_files(
         let lookup_time = db_started.elapsed();
         let item_started = std::time::Instant::now();
         let Some((thumb_mtime, jpeg)) = read_thumb(name) else { continue };
+        // 計測ログ（NEKO_SIMHASH_LOG 指定時だけ）。計算済みのファイルも1回ずつ書く。
+        crate::thumb_hash_probe::log_image(rec.id, &jpeg);
         let current = match known {
             Some(rows) => rows.get(&rec.id).copied(),
             None => get(db, rec.id),

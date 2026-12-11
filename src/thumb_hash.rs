@@ -64,6 +64,28 @@ fn downsample(width: usize, height: usize, gray: &[u8]) -> [[u8; GRID_W]; GRID_H
     out
 }
 
+/// 8bitグレー画像の矩形 `[x0, x1) × [y0, y1)` を `gw × gh` の格子に面積平均で縮める（行優先）。
+/// 計測ログ（`thumb_hash_probe`）用。矩形は画像内に収まり、幅・高さが1以上であること。
+pub(crate) fn grid_cells(width: usize, gray: &[u8], rect: (usize, usize, usize, usize), gw: usize, gh: usize) -> Vec<u8> {
+    let (rx0, ry0, rx1, ry1) = rect;
+    let (rw, rh) = (rx1 - rx0, ry1 - ry0);
+    let mut out = Vec::with_capacity(gw * gh);
+    for cy in 0..gh {
+        let (y0, y1) = span(cy, gh, rh);
+        for cx in 0..gw {
+            let (x0, x1) = span(cx, gw, rw);
+            let (y0, y1) = (ry0 + y0.min(rh - 1), ry0 + y1.min(rh));
+            let (x0, x1) = (rx0 + x0.min(rw - 1), rx0 + x1.min(rw));
+            let mut sum = 0_u64;
+            for y in y0..y1 {
+                sum += gray[y * width + x0..y * width + x1].iter().map(|&v| u64::from(v)).sum::<u64>();
+            }
+            out.push((sum / ((y1 - y0) * (x1 - x0)) as u64) as u8);
+        }
+    }
+    out
+}
+
 /// `n` 分割したうちの `i` 番目が覆う `[開始, 終了)`。最低1画素は含める。
 fn span(i: usize, n: usize, len: usize) -> (usize, usize) {
     let start = i * len / n;
