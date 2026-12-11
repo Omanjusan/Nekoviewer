@@ -1132,7 +1132,7 @@ impl NekoviewApp {
     /// 同期する。選択が変わっていれば、編集モード中だった旧ファイルをまず確定保存し
     /// （編集モード自体はONを維持し、連続タグ付け作業を妨げない）、新ファイルの
     /// 保存済みタグを読み込む。
-    fn sync_tag_binding(&mut self, path: &std::path::Path) {
+    pub(super) fn sync_tag_binding(&mut self, path: &std::path::Path) {
         if self.tag_binding_path.as_deref() == Some(path) {
             return;
         }
@@ -1201,7 +1201,7 @@ impl NekoviewApp {
     /// 中央の選択値は無反応。端では該当側の矢印ごと消す（循環しない）。閲覧モード
     /// （編集OFF）では選択値のみ。「未設定」は最左で、一度実タグへ動くと選択肢から
     /// 外れ二度と戻れない一方通行（`tag_main_effective_options`）。
-    fn draw_tag_panel_main_tags(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn draw_tag_panel_main_tags(&mut self, ui: &mut egui::Ui) {
         // メインカテゴリ設定色。選択値の背景はこの色で統一する（以前は青固定）。
         let main_color = self
             .tag_manager_categories
@@ -1318,7 +1318,7 @@ impl NekoviewApp {
     /// カテゴリ別に全要素を並べてワンクリックで選択/非選択をトグルできる編集モード、
     /// OFFの間は選択済み要素だけを並べる閲覧モードに切り替わる。
     /// `tag_manager_categories`（メインカテゴリを除く）を実データとして直接参照する。
-    fn draw_tag_panel_attr_tags(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn draw_tag_panel_attr_tags(&mut self, ui: &mut egui::Ui) {
         if self.tag_main_edit_toggle {
             // 編集モードでは検索ポップアップを出さない。開いていたものは閉じておく（戻ったとき勝手に開かないように）。
             self.tag_chip_menu = None;

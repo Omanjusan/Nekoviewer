@@ -2722,15 +2722,55 @@ impl Lang {
         }
     }
 
-    /// 詳細モード: 右下ペインの小見出し（タグ／原文）。
-    pub fn detail_mode_tags_heading(self) -> &'static str {
+    /// 詳細モード: 統合表の項目名。
+    pub fn detail_mode_field(self, key: &str) -> &'static str {
+        let (ja, en, zh) = match key {
+            "title" => ("題名", "Title", "标题"),
+            "author" => ("作者", "Author", "作者"),
+            "group" => ("グループ", "Group", "社团"),
+            "language" => ("言語", "Language", "语言"),
+            "pages" => ("ページ数", "Pages", "页数"),
+            "rating" => ("評価", "Rating", "评分"),
+            "visits" => ("訪問回数", "Visits", "访问次数"),
+            "source_rating" => ("公開評価", "Public rating", "公开评分"),
+            "mtime" => ("更新日時", "Modified", "修改时间"),
+            "size" => ("サイズ", "Size", "大小"),
+            "format" => ("形式", "Format", "格式"),
+            _ => ("", "", ""),
+        };
         match self {
-            Lang::Japanese => "タグ",
-            Lang::English  => "Tags",
-            Lang::Chinese  => "标签",
+            Lang::Japanese => ja,
+            Lang::English  => en,
+            Lang::Chinese  => zh,
         }
     }
 
+    /// 詳細モード: 統合表の値の出どころ（ファイル名で示せるものは呼び出し側がそのまま出す）。
+    pub fn detail_mode_source(self, key: &str) -> &'static str {
+        let (ja, en, zh) = match key {
+            "db" => ("DB", "DB", "DB"),
+            "file" => ("ファイル", "File", "文件"),
+            "file_name" => ("ファイル名", "File name", "文件名"),
+            "image_count" => ("画像数", "Image count", "图片数"),
+            _ => ("", "", ""),
+        };
+        match self {
+            Lang::Japanese => ja,
+            Lang::English  => en,
+            Lang::Chinese  => zh,
+        }
+    }
+
+    /// 詳細モード: 7z・tar のメタ（まだ読まない）。
+    pub fn detail_mode_meta_unsupported(self) -> &'static str {
+        match self {
+            Lang::Japanese => "7z・tar のメタ情報は未対応",
+            Lang::English  => "Metadata of 7z / tar is not supported yet",
+            Lang::Chinese  => "暂不支持 7z / tar 的元数据",
+        }
+    }
+
+    /// 詳細モード: 右下ペインの小見出し（原文）。
     pub fn detail_mode_raw_heading(self) -> &'static str {
         match self {
             Lang::Japanese => "原文",

@@ -59,8 +59,8 @@ impl DetailKind {
     }
 }
 
-/// 窓の中身。
-enum PaneBody {
+/// 窓の中身（詳細モードの原文の折りたたみでも使う）。
+pub(super) enum PaneBody {
     Comic(ComicInfo),
     /// meta.json。整形できたら `Some(項目)`、できなければ本文をそのまま出す。
     Json(String, Option<JsonMeta>),
@@ -284,7 +284,27 @@ impl NekoviewApp {
     }
 }
 
-fn draw_pane_body(ui: &mut egui::Ui, body: &PaneBody) {
+/// 詳細の各ファイルを（見出し, 中身）にする。並びは ComicInfo → meta.json → 付属テキスト → zipコメント。
+/// 詳細モードの原文の折りたたみが使う（詳細窓は種別ごとに窓を作るので `build_panes` 側で組む）。
+pub(super) fn sections_of(d: &DetailMeta) -> Vec<(String, PaneBody)> {
+    let t = i18n::t();
+    let mut out = Vec::new();
+    if let Some(info) = &d.comic_info {
+        out.push((t.detail_section_comic_info().to_owned(), PaneBody::Comic(info.clone())));
+    }
+    if let Some(json) = d.meta_json.as_deref().filter(|j| !j.trim().is_empty()) {
+        out.push(("meta.json".to_owned(), PaneBody::Json(json.to_owned(), JsonMeta::parse(json))));
+    }
+    for nfo in &d.nfo {
+        out.push((nfo.name.clone(), PaneBody::Text(nfo.text.clone())));
+    }
+    if !d.comment.trim().is_empty() {
+        out.push((t.detail_section_comment().to_owned(), PaneBody::Text(d.comment.clone())));
+    }
+    out
+}
+
+pub(super) fn draw_pane_body(ui: &mut egui::Ui, body: &PaneBody) {
     let t = i18n::t();
     match body {
         PaneBody::Comic(info) => {

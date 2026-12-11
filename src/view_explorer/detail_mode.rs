@@ -6,11 +6,16 @@
 //!
 //! 境界は3本（帯の下・左｜右・右上／右下）。ドラッグで変え、ダブルクリックで既定に戻す。
 //! 帯の高さはユーザーが決めた値で固定する（選び終えたら縮めておける。ただし0にはしない＝選ぶ手段を残す）。
-//! 境界は `nekoviewer.state` の `explorer_detail_layout`（`左の比,右上の比,帯の高さpx`、帯の高さが空なら既定）に保存する。
+//! 境界は `nekoviewer.state` の `explorer_detail_layout`（`左の比,右上の比,帯の高さpx,メタの比`、帯の高さが空なら既定）に保存する。
 //!
-//! ペインの中身（ページ画像・内部サムネ・メタ・タグ・原文）は、P2以降で実データに置き換えるまでダミー。
+//! 右下のメタ・タグ・原文は実データ（P2）。左のページ画像と右上の内部サムネは、P3・P4で置き換えるまでダミー。
 
 use std::path::PathBuf;
+use std::sync::mpsc;
+
+use crate::fs::archive::meta::{self, DetailMeta, ZipBundle};
+use crate::tag_meta::JsonMeta;
+use super::detail_window::PaneBody;
 
 use super::*;
 use super::panels::{format_mtime, humanize_size};
@@ -29,13 +34,14 @@ const STRIP_NAME_MIN_H: f32 = 110.0;
 const STRIP_MAX_RATIO: f32 = 0.5;
 const LEFT_RANGE: (f32, f32) = (0.15, 0.75);
 const TOP_RANGE: (f32, f32) = (0.15, 0.85);
+const META_RATIO_DEFAULT: f32 = 0.58;
+const META_RANGE: (f32, f32) = (0.25, 0.8);
 
 /// フェーズ0のダミー: 内部のページ数。
 const MOCK_PAGES: usize = 40;
 /// フェーズ0のダミー: しおりのページ（1始まり）。
 const MOCK_BOOKMARK: usize = 1;
 
-#[derive(Debug)]
 pub(super) struct DetailModeState {
     /// 左ペインの幅（中央部の幅に対する比）。
     left_ratio: f32,
@@ -43,6 +49,10 @@ pub(super) struct DetailModeState {
     top_ratio: f32,
     /// 帯の高さ（px）。None は既定（サムネ設定から決める）。
     strip_h: Option<f32>,
+    /// 右下ペインのうちメタ（左側）の幅の比。残りがタグ。
+    meta_ratio: f32,
+    /// 選択中のアーカイブの詳細の読み出し。
+    meta: Option<MetaLoad>,
     /// 帯を中央へ寄せ済みの選択。選択が変わったら寄せ直す。
     centered_for: Option<usize>,
     /// セレクターのページ（1始まり）と、それが属するアーカイブ。アーカイブが変わるとしおりへ戻す。
@@ -51,15 +61,15 @@ pub(super) struct DetailModeState {
 
 impl Default for DetailModeState {
     fn default() -> Self {
-        Self { left_ratio: LEFT_RATIO_DEFAULT, top_ratio: TOP_RATIO_DEFAULT, strip_h: None, centered_for: None, selector: None }
+        Self { left_ratio: LEFT_RATIO_DEFAULT, top_ratio: TOP_RATIO_DEFAULT, strip_h: None, meta_ratio: META_RATIO_DEFAULT, meta: None, centered_for: None, selector: None }
     }
 }
 
 impl DetailModeState {
-    /// `左の比,右上の比,帯の高さpx`。帯の高さが既定なら空欄。
+    /// `左の比,右上の比,帯の高さpx,メタの比`。帯の高さが既定なら空欄。
     pub(super) fn as_state_str(&self) -> String {
         let strip = self.strip_h.map(|h| format!("{}", h.round() as i32)).unwrap_or_default();
-        format!("{:.3},{:.3},{strip}", self.left_ratio, self.top_ratio)
+        format!("{:.3},{:.3},{strip},{:.3}", self.left_ratio, self.top_ratio, self.meta_ratio)
     }
 
     /// 欠落・壊れた値は項目ごとに既定へ。範囲外は範囲に収める。
@@ -77,7 +87,11 @@ impl DetailModeState {
             .and_then(|v| v.parse::<f32>().ok())
             .filter(|v| v.is_finite() && *v > 0.0)
             .map(|v| v.max(STRIP_MIN_H));
-        Self { left_ratio, top_ratio, strip_h, ..Self::default() }
+        let meta_ratio = parts.next()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .map_or(META_RATIO_DEFAULT, |v| v.clamp(META_RANGE.0, META_RANGE.1));
+        Self { left_ratio, top_ratio, strip_h, meta_ratio, ..Self::default() }
     }
 }
 
@@ -340,67 +354,257 @@ impl NekoviewApp {
         }
     }
 
-    /// 右下ペイン: メタの統合表・タグ・原文の折りたたみ（フェーズ0は名前・サイズ・更新日時以外ダミー）。
+    /// 右下ペイン: 左にメタ（統合表と原文の折りたたみ）、右にタグ（タグパネルと同じ部品）。境界はドラッグできる。
     fn draw_detail_meta(&mut self, ui: &mut egui::Ui, rect: egui::Rect, path: &std::path::Path) {
+        let meta_w = ((rect.width() - SPLITTER_W) * self.detail_mode.meta_ratio).round();
+        let meta_rect = egui::Rect::from_min_size(rect.min, egui::vec2(meta_w, rect.height()));
+        let split = egui::Rect::from_min_size(egui::pos2(meta_rect.right(), rect.top()), egui::vec2(SPLITTER_W, rect.height()));
+        let tag_rect = egui::Rect::from_min_max(egui::pos2(split.right(), rect.top()), rect.max);
+
+        let r = ui.interact(split, ui.id().with("detail_split_meta"), egui::Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+            .on_hover_text(i18n::t().detail_mode_splitter_hint());
+        if r.double_clicked() {
+            self.detail_mode.meta_ratio = META_RATIO_DEFAULT;
+        } else if r.dragged() && let Some(p) = r.interact_pointer_pos() {
+            self.detail_mode.meta_ratio = ((p.x - rect.left()) / (rect.width() - SPLITTER_W).max(1.0)).clamp(META_RANGE.0, META_RANGE.1);
+        }
+        if r.double_clicked() || r.drag_stopped() {
+            self.persist_state();
+        }
+        let color = if r.dragged() || r.hovered() { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.noninteractive.bg_stroke.color };
+        ui.painter().rect_filled(split, 0.0, color);
+
+        self.poll_detail_meta(ui.ctx(), path);
+        self.draw_detail_meta_table(ui, meta_rect, path);
+        self.draw_detail_tags(ui, tag_rect, path);
+    }
+
+    /// 選択中のアーカイブの詳細を、別スレッドで1回だけ読む（zip/cbzのみ）。結果が届いたら整形して持つ。
+    fn poll_detail_meta(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        let stale = self.detail_mode.meta.as_ref().is_none_or(|m| m.path != path);
+        if stale {
+            let rx = meta::detail_supported(path).then(|| {
+                let (tx, rx) = mpsc::channel();
+                let p = path.to_path_buf();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(meta::read_zip_bundle(&p));
+                    ctx.request_repaint();
+                });
+                rx
+            });
+            let loaded = if rx.is_some() { MetaState::Loading } else { MetaState::Unsupported };
+            self.detail_mode.meta = Some(MetaLoad { path: path.to_path_buf(), rx, state: loaded });
+        }
+        let Some(m) = self.detail_mode.meta.as_mut() else { return };
+        let Some(rx) = &m.rx else { return };
+        let got = match rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(None),
+        };
+        if let Some(bundle) = got {
+            m.rx = None;
+            m.state = match bundle {
+                Some(b) => MetaState::Loaded(Box::new(LoadedMeta::from_bundle(b))),
+                None => MetaState::Unreadable,
+            };
+        }
+    }
+
+    fn draw_detail_meta_table(&mut self, ui: &mut egui::Ui, rect: egui::Rect, path: &std::path::Path) {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(12.0, 6.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+        child.set_clip_rect(rect);
         let ui = &mut child;
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
-        let (mtime, size) = std::fs::metadata(path)
-            .map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len()))
-            .unwrap_or((std::time::UNIX_EPOCH, 0));
-        let date = format_mtime(mtime, &self.card_date_format, i18n::t());
+        let t = i18n::t();
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
+        let md = std::fs::metadata(path).ok();
+        let mtime = md.as_ref().map(|m| m.modified().unwrap_or(std::time::UNIX_EPOCH));
+        let size = md.as_ref().map_or(0, |m| m.len());
+        let info = self.fresh_archive_info(path, mtime, size);
+        let db = DbVals {
+            rating: self.archive_rating_of(path),
+            page_count: info.as_ref().map_or(0, |r| r.page_count),
+            source_rating: info.as_ref().map_or(crate::neko_dir::SourceRating::Unknown, |r| r.source_rating),
+            mtime_text: mtime.map(|m| format_mtime(m, &self.card_date_format, t)).unwrap_or_default(),
+            size_text: humanize_size(size),
+        };
+        let format = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_uppercase();
+        let state = self.detail_mode.meta.as_ref().filter(|m| m.path == path).map(|m| &m.state);
+        let loaded = match state {
+            Some(MetaState::Loaded(l)) => Some(&**l),
+            _ => None,
+        };
+        let rows = summary_rows(&file_name, &format, loaded, &db);
         egui::ScrollArea::vertical()
             .id_salt(("detail_meta", path))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.label(egui::RichText::new(&name).strong().size(15.0));
+                ui.add(egui::Label::new(egui::RichText::new(&file_name).strong().size(15.0)).wrap());
                 ui.add_space(4.0);
-                // フェーズ0のダミー。P2で ComicInfo / meta.json / info.txt / DB の統合値に置き換える。
-                let rows: [(&str, String, &str); 10] = [
-                    ("作者", "（ダミー）水無月 ちさと".into(), "meta.json"),
-                    ("グループ", "（ダミー）みなづき堂".into(), "meta.json"),
-                    ("言語", "（ダミー）日本語".into(), "ComicInfo"),
-                    ("ページ数", MOCK_PAGES.to_string(), "実数"),
-                    ("評価", "（ダミー）★4.5".into(), "DB"),
-                    ("公開評価", "（ダミー）4.81".into(), "info.txt"),
-                    ("訪問回数", "（ダミー）7回".into(), "DB"),
-                    ("更新日時", date, "ファイル"),
-                    ("サイズ", humanize_size(size), "ファイル"),
-                    ("形式", "ZIP".into(), ""),
-                ];
                 egui::Grid::new("detail_meta_grid").num_columns(6).spacing([10.0, 3.0]).show(ui, |ui| {
-                    for (i, (k, v, src)) in rows.iter().enumerate() {
-                        ui.weak(*k);
-                        ui.label(v);
-                        ui.label(egui::RichText::new(*src).small().weak());
+                    for (i, row) in rows.iter().enumerate() {
+                        ui.weak(t.detail_mode_field(row.key));
+                        ui.label(&row.value);
+                        ui.label(egui::RichText::new(&row.source).small().weak());
                         if i % 2 == 1 {
                             ui.end_row();
                         }
                     }
                 });
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new(i18n::t().detail_mode_tags_heading()).strong());
-                for (cat, tags) in [("メイン", &["オリジナル"][..]), ("内容", &["日常", "海", "ほのぼの", "短編"][..]), ("形式", &["カラー表紙", "info.txtあり"][..])] {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add_sized([56.0, 20.0], egui::Label::new(egui::RichText::new(cat).weak()));
-                        for t in tags {
-                            let _ = ui.add(egui::Button::new(*t).corner_radius(10.0).selected(cat == "メイン"));
+                ui.label(egui::RichText::new(t.detail_mode_raw_heading()).strong());
+                match state {
+                    Some(MetaState::Loading) => {
+                        ui.weak(t.detail_loading());
+                    }
+                    Some(MetaState::Unsupported) => {
+                        ui.weak(t.detail_mode_meta_unsupported());
+                    }
+                    Some(MetaState::Loaded(l)) if !l.sections.is_empty() => {
+                        for (i, (title, body)) in l.sections.iter().enumerate() {
+                            egui::CollapsingHeader::new(title).id_salt(("detail_raw", path, i)).default_open(false).show(ui, |ui| {
+                                super::detail_window::draw_pane_body(ui, body);
+                            });
                         }
-                    });
-                }
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new(i18n::t().detail_mode_raw_heading()).strong());
-                for (title, body) in [
-                    ("ComicInfo.xml", "（ダミー）タイトル: 灯台守の休日\n著者: 水無月 ちさと\n言語: ja"),
-                    ("meta.json", "（ダミー）作者: 水無月 ちさと\nグループ: みなづき堂\nタグ: 日常, 海, ほのぼの"),
-                    ("info.txt", "（ダミー）Rating: 4.81\nPages: 40\n\nあとがき: 海辺の小さな町の話。"),
-                ] {
-                    egui::CollapsingHeader::new(title).id_salt(("detail_raw", title)).default_open(false).show(ui, |ui| {
-                        ui.label(egui::RichText::new(body).monospace());
-                    });
+                    }
+                    _ => {
+                        ui.weak(t.detail_none());
+                    }
                 }
             });
     }
+
+    /// タグ: タグパネルの中身（タグ管理の入口・メインタグ・属性タグ）をそのまま置く。
+    fn draw_detail_tags(&mut self, ui: &mut egui::Ui, rect: egui::Rect, path: &std::path::Path) {
+        let inner = rect.shrink2(egui::vec2(8.0, 6.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+        child.set_clip_rect(rect);
+        let ui = &mut child;
+        // 幅は何も描く前に確定させる（タグパネルと同じ理由。中身が収まらないと max_rect ごと広がる）。
+        let content_w = ui.available_width();
+        self.draw_tag_trial_banner(ui);
+        self.draw_tag_entry_menu(ui);
+        ui.add_space(4.0);
+        self.sync_tag_binding(path);
+        self.draw_tag_panel_main_tags(ui);
+        ui.separator();
+        let attr_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(content_w, ui.available_height()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(attr_rect), |ui| {
+            self.draw_tag_panel_attr_tags(ui);
+        });
+    }
+}
+
+/// 読み出した詳細（1アーカイブ分）を、表示用に整えたもの。
+pub(super) struct LoadedMeta {
+    detail: DetailMeta,
+    json: Option<JsonMeta>,
+    image_count: usize,
+    sections: Vec<(String, PaneBody)>,
+}
+
+impl LoadedMeta {
+    fn from_bundle(b: ZipBundle) -> Self {
+        let json = b.detail.meta_json.as_deref().and_then(JsonMeta::parse);
+        let sections = super::detail_window::sections_of(&b.detail);
+        Self { detail: b.detail, json, image_count: b.image_count, sections }
+    }
+}
+
+pub(super) enum MetaState {
+    Loading,
+    /// 7z・tar（まだ読まない）。
+    Unsupported,
+    /// zipとして開けなかった。
+    Unreadable,
+    Loaded(Box<LoadedMeta>),
+}
+
+pub(super) struct MetaLoad {
+    path: PathBuf,
+    rx: Option<mpsc::Receiver<Option<ZipBundle>>>,
+    state: MetaState,
+}
+
+/// 統合表に使うDB・ファイルの値。
+struct DbVals {
+    rating: Option<crate::spread_state::ArchiveRating>,
+    /// 0 は未取得。
+    page_count: u32,
+    source_rating: crate::neko_dir::SourceRating,
+    mtime_text: String,
+    size_text: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Row {
+    key: &'static str,
+    value: String,
+    source: String,
+}
+
+const NONE_TEXT: &str = "—";
+
+/// 統合表の行。同じ項目が複数の出どころにあるときの優先順:
+/// 題名 meta.json(日本語題)→ComicInfo Title→ファイル名／作者 meta.json artist→ComicInfo Writer→Penciller／
+/// グループ meta.json group→ComicInfo Publisher／言語 meta.json→ComicInfo LanguageISO／
+/// ページ数 DBの実数→zip内の画像数／公開評価 info.txt→DB（走査の記録）。評価・訪問回数はDB。
+fn summary_rows(file_name: &str, format: &str, loaded: Option<&LoadedMeta>, db: &DbVals) -> Vec<Row> {
+    let t = i18n::t();
+    let row = |key, v: Option<(String, String)>| {
+        let (value, source) = v.unwrap_or_else(|| (NONE_TEXT.to_owned(), String::new()));
+        Row { key, value, source }
+    };
+    let json = loaded.and_then(|l| l.json.as_ref());
+    let comic = |tag: &str| {
+        loaded
+            .and_then(|l| l.detail.comic_info.as_ref())
+            .and_then(|c| c.fields.iter().find(|(t, _)| *t == tag))
+            .map(|(_, v)| (v.clone(), "ComicInfo".to_owned()))
+    };
+    let from_json = |v: Option<String>| v.filter(|s| !s.is_empty()).map(|s| (s, "meta.json".to_owned()));
+    let joined = |v: &[String]| (!v.is_empty()).then(|| v.join(", "));
+    let stem = std::path::Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or(file_name).to_owned();
+
+    let title = from_json(json.and_then(|j| j.title_japanese.clone()))
+        .or_else(|| comic("Title"))
+        .or_else(|| Some((stem, t.detail_mode_source("file_name").to_owned())));
+    let author = from_json(json.and_then(|j| joined(&j.artists))).or_else(|| comic("Writer")).or_else(|| comic("Penciller"));
+    let group = from_json(json.and_then(|j| joined(&j.groups))).or_else(|| comic("Publisher"));
+    let language = from_json(json.and_then(|j| joined(&j.languages))).or_else(|| comic("LanguageISO"));
+    let pages = if db.page_count > 0 {
+        Some((db.page_count.to_string(), t.detail_mode_source("db").to_owned()))
+    } else {
+        loaded.filter(|l| l.image_count > 0).map(|l| (l.image_count.to_string(), t.detail_mode_source("image_count").to_owned()))
+    };
+    let rating = db.rating.map(|r| {
+        let v = if r.rating_half == 0 { t.rating_unrated().to_owned() } else { format!("★{:.1}", f32::from(r.rating_half) / 2.0) };
+        (v, t.detail_mode_source("db").to_owned())
+    });
+    let visits = db.rating.map(|r| (r.visit_count.to_string(), t.detail_mode_source("db").to_owned()));
+    let source_rating = loaded
+        .and_then(|l| l.detail.info_rating)
+        .map(|x| (meta::format_source_rating(x), "info.txt".to_owned()))
+        .or_else(|| match db.source_rating {
+            crate::neko_dir::SourceRating::Value(x) => Some((meta::format_source_rating(x), t.detail_mode_source("db").to_owned())),
+            _ => None,
+        });
+    let file = || t.detail_mode_source("file").to_owned();
+    vec![
+        row("title", title),
+        row("author", author),
+        row("group", group),
+        row("language", language),
+        row("pages", pages),
+        row("rating", rating),
+        row("visits", visits),
+        row("source_rating", source_rating),
+        row("mtime", (!db.mtime_text.is_empty()).then(|| (db.mtime_text.clone(), file()))),
+        row("size", Some((db.size_text.clone(), file()))),
+        row("format", (!format.is_empty()).then(|| (format.to_owned(), String::new()))),
+    ]
 }
 
 #[cfg(test)]
@@ -409,15 +613,17 @@ mod tests {
 
     #[test]
     fn layout_state_round_trips() {
-        let st = DetailModeState { left_ratio: 0.4, top_ratio: 0.6, strip_h: Some(120.0), ..Default::default() };
+        let st = DetailModeState { left_ratio: 0.4, top_ratio: 0.6, strip_h: Some(120.0), meta_ratio: 0.5, ..Default::default() };
         let back = DetailModeState::from_state_str(&st.as_state_str());
-        assert_eq!((back.left_ratio, back.top_ratio, back.strip_h), (0.4, 0.6, Some(120.0)));
+        assert_eq!((back.left_ratio, back.top_ratio, back.strip_h, back.meta_ratio), (0.4, 0.6, Some(120.0), 0.5));
+        // P1の3項目の保存値も読める（メタの比は既定）
+        assert_eq!(DetailModeState::from_state_str("0.4,0.6,120").meta_ratio, META_RATIO_DEFAULT);
     }
 
     #[test]
     fn default_strip_is_saved_as_empty_and_read_back_as_default() {
         let st = DetailModeState::default();
-        assert!(st.as_state_str().ends_with(','));
+        assert!(st.as_state_str().contains(",,"));
         assert_eq!(DetailModeState::from_state_str(&st.as_state_str()).strip_h, None);
     }
 
@@ -429,6 +635,64 @@ mod tests {
         assert_eq!((st.left_ratio, st.top_ratio, st.strip_h), (LEFT_RATIO_DEFAULT, TOP_RANGE.1, Some(STRIP_MIN_H)));
         let st = DetailModeState::from_state_str("NaN,0.5,-3");
         assert_eq!((st.left_ratio, st.top_ratio, st.strip_h), (LEFT_RATIO_DEFAULT, 0.5, None));
+    }
+
+    fn db(page_count: u32) -> DbVals {
+        DbVals {
+            rating: None,
+            page_count,
+            source_rating: crate::neko_dir::SourceRating::Unknown,
+            mtime_text: String::new(),
+            size_text: "1 MB".into(),
+        }
+    }
+
+    fn loaded(json: Option<JsonMeta>, comic: &[(&'static str, &str)], image_count: usize, info_rating: Option<u32>) -> LoadedMeta {
+        let comic_info = (!comic.is_empty()).then(|| crate::fs::archive::meta::ComicInfo {
+            fields: comic.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),
+        });
+        LoadedMeta {
+            detail: DetailMeta { comic_info, info_rating, ..Default::default() },
+            json,
+            image_count,
+            sections: Vec::new(),
+        }
+    }
+
+    fn get<'a>(rows: &'a [Row], key: &str) -> (&'a str, &'a str) {
+        let r = rows.iter().find(|r| r.key == key).unwrap();
+        (r.value.as_str(), r.source.as_str())
+    }
+
+    #[test]
+    fn json_wins_over_comic_info_and_comic_info_over_file_name() {
+        let json = JsonMeta { title_japanese: Some("題J".into()), artists: vec!["A1".into(), "A2".into()], ..Default::default() };
+        let l = loaded(Some(json), &[("Title", "題C"), ("Writer", "W"), ("Publisher", "P"), ("LanguageISO", "ja")], 0, None);
+        let rows = summary_rows("x.zip", "ZIP", Some(&l), &db(0));
+        assert_eq!(get(&rows, "title"), ("題J", "meta.json"));
+        assert_eq!(get(&rows, "author"), ("A1, A2", "meta.json"));
+        assert_eq!(get(&rows, "group"), ("P", "ComicInfo"));
+        assert_eq!(get(&rows, "language"), ("ja", "ComicInfo"));
+        let l = loaded(None, &[("Penciller", "Pen")], 0, None);
+        let rows = summary_rows("本の名前.zip", "ZIP", Some(&l), &db(0));
+        assert_eq!(get(&rows, "title").0, "本の名前");
+        assert_eq!(get(&rows, "author"), ("Pen", "ComicInfo"));
+        assert_eq!(get(&rows, "group"), (NONE_TEXT, ""));
+    }
+
+    #[test]
+    fn pages_prefer_db_then_image_count_and_public_rating_prefers_info_txt() {
+        let l = loaded(None, &[], 33, Some(482));
+        let rows = summary_rows("x.zip", "ZIP", Some(&l), &db(40));
+        assert_eq!(get(&rows, "pages").0, "40");
+        assert_eq!(get(&rows, "source_rating"), (meta::format_source_rating(482).as_str(), "info.txt"));
+        let rows = summary_rows("x.zip", "ZIP", Some(&l), &db(0));
+        assert_eq!(get(&rows, "pages").0, "33");
+        let mut d = db(0);
+        d.source_rating = crate::neko_dir::SourceRating::Value(300);
+        let rows = summary_rows("x.7z", "7Z", None, &d);
+        assert_eq!(get(&rows, "source_rating").0, meta::format_source_rating(300));
+        assert_eq!(get(&rows, "pages"), (NONE_TEXT, ""));
     }
 
     #[test]
