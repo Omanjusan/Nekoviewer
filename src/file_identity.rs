@@ -48,7 +48,7 @@ const FP_WINDOW: u64 = 32 * 1024;
 pub const SETTLE_SECS: i64 = 3;
 /// 直近の旧パスを持つ件数（誤採用の巻き戻しと旧パス探索の足がかり）。
 const HISTORY_MAX: usize = 3;
-const RECORD_VERSION: u8 = 1;
+pub const RECORD_VERSION: u8 = 1;
 const MAX_RESOLVE_ATTEMPTS: usize = 3;
 
 pub type Fp = [u8; 16];

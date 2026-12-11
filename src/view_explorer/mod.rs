@@ -1669,6 +1669,7 @@ mod similar_view;
 mod dismissed_window;
 mod detail_window;
 mod thumb_hash_worker;
+mod db_bulk_update;
 mod layout_anchor;
 
 #[cfg(test)]

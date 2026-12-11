@@ -97,6 +97,24 @@ impl TagScanResult {
 }
 
 /// 1件を調べる。ファイルが読めなくても落とさず、対象外として返す。
+/// 1ファイルの、ページ数・詳細列・公開評価だけを読む（タグは取らない）。「DBを一括更新」のページ数・詳細列の項目が使う。
+/// 値の決め方は `scan_one_timed` と同じ（変えるときは両方そろえる）。
+pub(super) fn read_archive_meta_write(path: &Path) -> Option<crate::neko_dir::ArchiveMetaWrite> {
+    let filename = path.file_name()?.to_str()?.to_owned();
+    let (mtime, size) = (crate::neko_dir::file_mtime(path), crate::neko_dir::file_size(path));
+    let (bundle, _, _) = crate::fs::archive::meta::read_bundle_timed(path);
+    let detail = crate::neko_dir::DetailFlag::from_read(
+        bundle.as_ref().map(|b| &b.detail),
+        bundle.is_none() && crate::fs::archive::meta::detail_supported(path),
+    );
+    let rating = crate::neko_dir::SourceRating::from_read(bundle.as_ref().map(|b| &b.detail));
+    let page_count = bundle
+        .as_ref()
+        .map(|b| b.image_count)
+        .filter(|_| !crate::fs::archive::text_page::options().count_in_pages);
+    Some(crate::neko_dir::ArchiveMetaWrite { filename, mtime, size, page_count, detail, rating })
+}
+
 #[cfg(test)]
 fn scan_one(path: &Path, db: Option<&Arc<Mutex<Database>>>) -> ScanItem {
     scan_one_timed(path, db).0

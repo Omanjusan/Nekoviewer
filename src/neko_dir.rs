@@ -1878,6 +1878,64 @@ pub fn is_tag_scan_unprocessed(stamps: &HashMap<String, (i64, u64)>, filename: &
     stamps.get(filename) != Some(&(mtime, size))
 }
 
+/// 「DBを一括更新」の整備済みスタンプ。キー=項目名、値=(項目の版, フォルダのmtime(ナノ秒), 書いた時刻(Unix秒))。
+/// 版とフォルダのmtimeが今と同じなら、その項目はフォルダの中を見ずに飛ばせる。
+pub const BULK_UPDATE_STAMPS_TABLE: TableDefinition<&str, (u64, i64, i64)> =
+    TableDefinition::new("bulk_update_stamps_v1");
+
+/// 一括更新の整備済みスタンプを1件読む。無ければ None。
+pub fn read_bulk_update_stamp(db: &Arc<Mutex<Database>>, item: &str) -> Option<(u64, i64, i64)> {
+    let db = db.lock().ok()?;
+    let tx = db.begin_read().ok()?;
+    let table = tx.open_table(BULK_UPDATE_STAMPS_TABLE).ok()?;
+    let guard = table.get(item).ok()??;
+    Some(guard.value())
+}
+
+/// 一括更新の整備済みスタンプを書く（上書き）。
+pub fn write_bulk_update_stamp(db: &Arc<Mutex<Database>>, item: &str, version: u64, dir_mtime_ns: i64, at: i64) {
+    let Ok(db) = db.lock() else { return };
+    let Ok(tx) = db.begin_write() else { return };
+    if let Ok(mut table) = tx.open_table(BULK_UPDATE_STAMPS_TABLE) {
+        let _ = table.insert(item, (version, dir_mtime_ns, at));
+    }
+    let _ = tx.commit();
+}
+
+/// キャッシュディレクトリの cache.redb が記録している元フォルダを読む（DBは作らない・元フォルダを書き換えない）。
+/// プロセス内で開いているDBはそのハンドルから読み、開いていなければ一時的に開いて読み、すぐ閉じる（一覧に残さない）。
+pub fn read_source_dir(neko_dir: &Path) -> Option<PathBuf> {
+    let db_path = neko_dir.join("cache.redb");
+    if !db_path.exists() {
+        return None;
+    }
+    let held = OPEN_DBS.get_or_init(|| Mutex::new(HashMap::new())).lock().ok()?.get(&db_path).cloned();
+    if let Some(db) = held {
+        return dir_for_db(&db);
+    }
+    let db = Database::open(&db_path).ok()?;
+    let tx = db.begin_read().ok()?;
+    let table = tx.open_table(SOURCE_DIR_TABLE).ok()?;
+    let guard = table.get(SOURCE_DIR_KEY).ok()??;
+    Some(PathBuf::from(guard.value()))
+}
+
+/// プロセス内のDB一覧から、ほかに誰も持っていないDBを外して閉じる（一括更新で開いた数百のDBを開きっぱなしにしないため）。
+/// 表示中のフォルダ・ワーカーなどが持っているDBは外さない（外すと、次に開くとき redb の排他で開けなくなる）。
+/// 呼ぶ側は、自分の持つハンドルを先に捨てておくこと。外したら true。
+pub fn release_cache_db_if_unused(neko_dir: &Path) -> bool {
+    let db_path = neko_dir.join("cache.redb");
+    let Some(registry) = OPEN_DBS.get() else { return false };
+    let Ok(mut registry) = registry.lock() else { return false };
+    match registry.get(&db_path) {
+        Some(db) if Arc::strong_count(db) == 1 => {
+            registry.remove(&db_path);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// ファイルのmtimeをi64（Unix秒）で返す。取得失敗時は0。
 pub fn file_mtime(path: &Path) -> i64 {
     std::fs::metadata(path)
