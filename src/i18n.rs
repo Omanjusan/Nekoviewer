@@ -2704,6 +2704,31 @@ impl Lang {
         }
     }
 
+    /// タグ表示（編集モードOFF）の表示切り替え [簡易][詳細] と、詳細で選んでいる要素が無いカテゴリ。
+    pub fn tag_view_simple(self) -> &'static str {
+        match self {
+            Lang::Japanese => "簡易",
+            Lang::English  => "Simple",
+            Lang::Chinese  => "简易",
+        }
+    }
+
+    pub fn tag_view_detailed(self) -> &'static str {
+        match self {
+            Lang::Japanese => "詳細",
+            Lang::English  => "Detailed",
+            Lang::Chinese  => "详细",
+        }
+    }
+
+    pub fn tag_view_no_elements(self) -> &'static str {
+        match self {
+            Lang::Japanese => "登録要素なし",
+            Lang::English  => "No tags set",
+            Lang::Chinese  => "无已登记元素",
+        }
+    }
+
     /// タグ編集モード: カテゴリの展開／折りたたみボタンのホバー。
     pub fn tag_edit_category_expand(self) -> &'static str {
         match self {

@@ -1399,13 +1399,9 @@ impl NekoviewApp {
                             }
                         }
                         ui.label(egui::RichText::new(cat_name).strong().color(*cat_color));
-                        if collapsed {
-                            // 畳んでいても、そのカテゴリで選んでいる数は分かるようにする。
-                            let n = elements.iter().filter(|(id, _)| self.tag_attr_selected.contains(id)).count();
-                            if n > 0 {
-                                ui.weak(format!("({n})"));
-                            }
-                        }
+                        // （選んでいる数/カテゴリの要素数）。折りたたみに関係なく常に出す（0件も出す）。
+                        let n = elements.iter().filter(|(id, _)| self.tag_attr_selected.contains(id)).count();
+                        ui.weak(format!("({n}/{})", elements.len()));
                     });
                     if collapsed {
                         continue;
@@ -1479,6 +1475,22 @@ impl NekoviewApp {
     /// 各タグは所属カテゴリの色をネームプレート背景にして、どのカテゴリの
     /// タグかひと目でわかるようにする（タグ管理画面の要素表示と同じ配色ルール）。
     fn draw_tag_attr_view_mode(&mut self, ui: &mut egui::Ui) {
+        // 編集モードの絞り込みの行と同じ位置に [簡易][詳細]（編集モードではこの行が絞り込みに入れ替わる）。
+        let t = i18n::t();
+        let mut detailed = self.tab_positions.tag_view_detailed;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut detailed, false, t.tag_view_simple());
+            ui.selectable_value(&mut detailed, true, t.tag_view_detailed());
+        });
+        ui.add_space(4.0);
+        if detailed != self.tab_positions.tag_view_detailed {
+            self.tab_positions.tag_view_detailed = detailed;
+            self.persist_state();
+        }
+        if detailed {
+            self.draw_tag_attr_view_detailed(ui);
+            return;
+        }
         egui::ScrollArea::vertical()
             .id_salt("tag_attr_view_scroll")
             .auto_shrink([false, false])
@@ -1505,6 +1517,50 @@ impl NekoviewApp {
                         }
                     }
                 });
+                if let Some(id) = search_req {
+                    self.request_tag_search(id);
+                }
+            });
+    }
+
+    /// 閲覧モードの「詳細」: カテゴリ行（名前と（選んでいる数/要素数））の下に、選んでいる要素の行。
+    /// 要素の行は必ずカテゴリ行の下から始める。選んでいる要素が無いカテゴリは「登録要素なし」。
+    /// 要素が1つも定義されていないカテゴリは出さない（編集モードと同じ）。チップの左クリックでタグ検索できるのは簡易と同じ。
+    fn draw_tag_attr_view_detailed(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("tag_attr_view_detailed_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let full_w = ui.available_width();
+                let mut search_req: Option<u64> = None;
+                let mut drawn_any = false;
+                for cat in self.tag_manager_categories.iter().filter(|c| !c.is_main) {
+                    let elements: Vec<(u64, &String)> = cat.tiers.iter().filter_map(|t| t.element.as_ref().map(|n| (t.id, n))).collect();
+                    if elements.is_empty() {
+                        continue;
+                    }
+                    if drawn_any {
+                        ui.add_space(8.0);
+                    }
+                    drawn_any = true;
+                    let chosen: Vec<&(u64, &String)> = elements.iter().filter(|(id, _)| self.tag_attr_selected.contains(id)).collect();
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(&cat.name).strong().color(cat.color));
+                        ui.weak(format!("({}/{})", chosen.len(), elements.len()));
+                    });
+                    if chosen.is_empty() {
+                        ui.weak(i18n::t().tag_view_no_elements());
+                        continue;
+                    }
+                    let text_color = contrasting_text_color(cat.color);
+                    ui.horizontal_wrapped(|ui| {
+                        for (id, name) in chosen {
+                            let resp = tag_chip(ui, name, full_w, cat.color, text_color, egui::Sense::click(), false);
+                            Self::tag_chip_search_popup(&resp, &mut self.tag_chip_menu, &mut search_req, *id, name, true);
+                        }
+                    });
+                }
                 if let Some(id) = search_req {
                     self.request_tag_search(id);
                 }

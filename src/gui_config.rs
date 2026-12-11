@@ -432,6 +432,8 @@ pub struct TabPositions {
     pub tag_search_left_width: Option<u32>,
     /// タグ検索タブの有効タグの組み合わせ方（OR/AND）。レイアウトと同じく位置ではない設定。未保存=OR。
     pub tag_search_mode: Option<crate::tag_search::TagMatchMode>,
+    /// タグ表示（編集モードOFF）の [簡易][詳細] で詳細を選んでいるか。位置ではない表示の設定。未保存=簡易。
+    pub tag_view_detailed: bool,
 }
 
 impl TabPositions {
@@ -455,6 +457,9 @@ impl TabPositions {
         }
         if let Some(m) = self.tag_search_mode {
             out.push_str(&format!("tab_tag_search_mode={}\n", m.to_state_str()));
+        }
+        if self.tag_view_detailed {
+            out.push_str("tab_tag_view_detailed=1\n");
         }
         out
     }
@@ -667,6 +672,7 @@ fn parse_state_file(path: &Path) -> Option<AppState> {
     let mut tab_virtual_path: Option<PathBuf> = None;
     let mut tab_tag_search_width: Option<u32> = None;
     let mut tab_tag_search_mode: Option<crate::tag_search::TagMatchMode> = None;
+    let mut tab_tag_view_detailed = false;
     let mut tree_sort_virtual: Option<crate::tree_sort::TreeSort> = None;
     let mut tree_sort_real: Option<crate::tree_sort::TreeSort> = None;
     let mut window_width: Option<u32> = None;
@@ -823,6 +829,7 @@ fn parse_state_file(path: &Path) -> Option<AppState> {
                 }
                 "tab_tag_search_width" => { tab_tag_search_width = v.trim().parse().ok(); }
                 "tab_tag_search_mode" => { tab_tag_search_mode = crate::tag_search::TagMatchMode::from_state_str(v); }
+                "tab_tag_view_detailed" => { tab_tag_view_detailed = v.trim() == "1"; }
                 "tab_virtual_node" => { tab_virtual_id = v.trim().parse().ok(); }
                 "tab_virtual_path" => {
                     let v = v.trim();
@@ -1248,6 +1255,7 @@ fn parse_state_file(path: &Path) -> Option<AppState> {
             },
             tag_search_left_width: tab_tag_search_width,
             tag_search_mode: tab_tag_search_mode,
+            tag_view_detailed: tab_tag_view_detailed,
         },
         tree_sorts: crate::tree_sort::TreeSorts { virtual_tree: tree_sort_virtual, real_tree: tree_sort_real },
         tag_panel_open: tag_panel_open.unwrap_or(false),
@@ -1727,6 +1735,14 @@ mod tests {
     }
 
     #[test]
+    fn tag_view_detailed_roundtrips_and_defaults_to_simple() {
+        let tp = TabPositions { tag_view_detailed: true, ..Default::default() };
+        assert_eq!(tp.state_lines(), "tab_tag_view_detailed=1\n");
+        assert!(parse_state_text("tv_on", &tp.state_lines()).tab_positions.tag_view_detailed);
+        assert!(!parse_state_text("tv_off", "lang=ja\n").tab_positions.tag_view_detailed);
+    }
+
+    #[test]
     fn tag_search_mode_roundtrips_and_bad_value_is_dropped() {
         use crate::tag_search::TagMatchMode;
         let tp = TabPositions { tag_search_mode: Some(TagMatchMode::And), ..Default::default() };
@@ -1746,6 +1762,7 @@ mod tests {
             virtual_node: Some(VirtualPosition { id: 12, path: PathBuf::from("/data/manga") }),
             tag_search_left_width: Some(320),
             tag_search_mode: Some(crate::tag_search::TagMatchMode::And),
+            tag_view_detailed: true,
         };
         let parsed = parse_state_text("roundtrip", &format!("last_dir=/real\n{}", tp.state_lines()));
         assert_eq!(parsed.tab_positions, tp);
