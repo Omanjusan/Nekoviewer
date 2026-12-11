@@ -81,6 +81,7 @@ mod texture_window;
 mod thumb_hash;
 mod thumb_hash_probe;
 mod thumb_hash_store;
+mod thumb_low_info;
 mod thumb_similar;
 mod tool_palette;
 mod toolbar;
