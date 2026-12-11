@@ -744,16 +744,7 @@ impl NekoviewApp {
             .show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(&file_name).strong().size(15.0)).wrap());
                 ui.add_space(4.0);
-                egui::Grid::new("detail_meta_grid").num_columns(6).spacing([10.0, 3.0]).show(ui, |ui| {
-                    for (i, row) in rows.iter().enumerate() {
-                        ui.weak(t.detail_mode_field(row.key));
-                        ui.label(&row.value);
-                        ui.label(egui::RichText::new(&row.source).small().weak());
-                        if i % 2 == 1 {
-                            ui.end_row();
-                        }
-                    }
-                });
+                draw_meta_table(ui, &rows);
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new(t.detail_mode_raw_heading()).strong());
                 match state {
@@ -829,6 +820,45 @@ pub(super) struct MetaLoad {
     state: MetaState,
 }
 
+/// 統合表を、罫線つきの2組（項目名｜値｜項目名｜値）で描く。項目名の列幅は最長の項目名に合わせ、
+/// 値の列は残りを半分ずつ。収まらない値は末尾を省略し、ホバーで全文を出す。
+fn draw_meta_table(ui: &mut egui::Ui, rows: &[Row]) {
+    const ROW_H: f32 = 22.0;
+    const PAD: f32 = 6.0;
+    let t = i18n::t();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let key_w = rows
+        .iter()
+        .map(|r| ui.painter().layout_no_wrap(t.detail_mode_field(r.key).to_owned(), font.clone(), egui::Color32::WHITE).size().x)
+        .fold(0.0_f32, f32::max)
+        + PAD * 2.0;
+    let total_w = ui.available_width();
+    let val_w = ((total_w - key_w * 2.0) / 2.0).max(40.0);
+    let n_lines = rows.len().div_ceil(2);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(key_w * 2.0 + val_w * 2.0, ROW_H * n_lines as f32), egui::Sense::hover());
+    let xs = [rect.left(), rect.left() + key_w, rect.left() + key_w + val_w, rect.left() + key_w * 2.0 + val_w, rect.right()];
+    let line = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    let key_bg = ui.visuals().faint_bg_color;
+    for (i, row) in rows.iter().enumerate() {
+        let (line_i, side) = (i / 2, i % 2);
+        let y = rect.top() + ROW_H * line_i as f32;
+        let key_rect = egui::Rect::from_min_max(egui::pos2(xs[side * 2], y), egui::pos2(xs[side * 2 + 1], y + ROW_H));
+        let val_rect = egui::Rect::from_min_max(egui::pos2(xs[side * 2 + 1], y), egui::pos2(xs[side * 2 + 2], y + ROW_H));
+        ui.painter().rect_filled(key_rect, 0.0, key_bg);
+        ui.put(key_rect.shrink2(egui::vec2(PAD, 0.0)), egui::Label::new(egui::RichText::new(t.detail_mode_field(row.key)).weak()).truncate());
+        ui.put(val_rect.shrink2(egui::vec2(PAD, 0.0)), egui::Label::new(&row.value).truncate());
+    }
+    // 罫線: 外枠・行の境・列の境。
+    let painter = ui.painter();
+    painter.rect_stroke(rect, 0.0, line, egui::StrokeKind::Inside);
+    for k in 1..n_lines {
+        painter.hline(rect.x_range(), rect.top() + ROW_H * k as f32, line);
+    }
+    for x in &xs[1..4] {
+        painter.vline(*x, rect.y_range(), line);
+    }
+}
+
 /// 統合表に使うDB・ファイルの値。
 struct DbVals {
     rating: Option<crate::spread_state::ArchiveRating>,
@@ -843,7 +873,6 @@ struct DbVals {
 struct Row {
     key: &'static str,
     value: String,
-    source: String,
 }
 
 const NONE_TEXT: &str = "—";
@@ -852,49 +881,43 @@ const NONE_TEXT: &str = "—";
 /// 題名 meta.json(日本語題)→ComicInfo Title→ファイル名／作者 meta.json artist→ComicInfo Writer→Penciller／
 /// グループ meta.json group→ComicInfo Publisher／言語 meta.json→ComicInfo LanguageISO／
 /// ページ数 DBの実数→zip内の画像数／公開評価 info.txt→DB（走査の記録）。評価・訪問回数はDB。
+/// 値が無い項目は「—」。
 fn summary_rows(file_name: &str, format: &str, loaded: Option<&LoadedMeta>, db: &DbVals) -> Vec<Row> {
     let t = i18n::t();
-    let row = |key, v: Option<(String, String)>| {
-        let (value, source) = v.unwrap_or_else(|| (NONE_TEXT.to_owned(), String::new()));
-        Row { key, value, source }
-    };
+    let row = |key, v: Option<String>| Row { key, value: v.unwrap_or_else(|| NONE_TEXT.to_owned()) };
     let json = loaded.and_then(|l| l.json.as_ref());
     let comic = |tag: &str| {
         loaded
             .and_then(|l| l.detail.comic_info.as_ref())
             .and_then(|c| c.fields.iter().find(|(t, _)| *t == tag))
-            .map(|(_, v)| (v.clone(), "ComicInfo".to_owned()))
+            .map(|(_, v)| v.clone())
     };
-    let from_json = |v: Option<String>| v.filter(|s| !s.is_empty()).map(|s| (s, "meta.json".to_owned()));
+    let nonempty = |v: Option<String>| v.filter(|s| !s.is_empty());
     let joined = |v: &[String]| (!v.is_empty()).then(|| v.join(", "));
     let stem = std::path::Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or(file_name).to_owned();
 
-    let title = from_json(json.and_then(|j| j.title_japanese.clone()))
-        .or_else(|| comic("Title"))
-        .or_else(|| Some((stem, t.detail_mode_source("file_name").to_owned())));
-    let author = from_json(json.and_then(|j| joined(&j.artists))).or_else(|| comic("Writer")).or_else(|| comic("Penciller"));
-    let group = from_json(json.and_then(|j| joined(&j.groups))).or_else(|| comic("Publisher"));
-    let language = from_json(json.and_then(|j| joined(&j.languages))).or_else(|| comic("LanguageISO"));
+    let title = nonempty(json.and_then(|j| j.title_japanese.clone())).or_else(|| comic("Title")).unwrap_or(stem);
+    let author = json.and_then(|j| joined(&j.artists)).or_else(|| comic("Writer")).or_else(|| comic("Penciller"));
+    let group = json.and_then(|j| joined(&j.groups)).or_else(|| comic("Publisher"));
+    let language = json.and_then(|j| joined(&j.languages)).or_else(|| comic("LanguageISO"));
     let pages = if db.page_count > 0 {
-        Some((db.page_count.to_string(), t.detail_mode_source("db").to_owned()))
+        Some(db.page_count.to_string())
     } else {
-        loaded.filter(|l| l.image_count > 0).map(|l| (l.image_count.to_string(), t.detail_mode_source("image_count").to_owned()))
+        loaded.filter(|l| l.image_count > 0).map(|l| l.image_count.to_string())
     };
     let rating = db.rating.map(|r| {
-        let v = if r.rating_half == 0 { t.rating_unrated().to_owned() } else { format!("★{:.1}", f32::from(r.rating_half) / 2.0) };
-        (v, t.detail_mode_source("db").to_owned())
+        if r.rating_half == 0 { t.rating_unrated().to_owned() } else { format!("★{:.1}", f32::from(r.rating_half) / 2.0) }
     });
-    let visits = db.rating.map(|r| (r.visit_count.to_string(), t.detail_mode_source("db").to_owned()));
+    let visits = db.rating.map(|r| r.visit_count.to_string());
     let source_rating = loaded
         .and_then(|l| l.detail.info_rating)
-        .map(|x| (meta::format_source_rating(x), "info.txt".to_owned()))
-        .or_else(|| match db.source_rating {
-            crate::neko_dir::SourceRating::Value(x) => Some((meta::format_source_rating(x), t.detail_mode_source("db").to_owned())),
+        .or(match db.source_rating {
+            crate::neko_dir::SourceRating::Value(x) => Some(x),
             _ => None,
-        });
-    let file = || t.detail_mode_source("file").to_owned();
+        })
+        .map(meta::format_source_rating);
     vec![
-        row("title", title),
+        row("title", Some(title)),
         row("author", author),
         row("group", group),
         row("language", language),
@@ -902,9 +925,9 @@ fn summary_rows(file_name: &str, format: &str, loaded: Option<&LoadedMeta>, db: 
         row("rating", rating),
         row("visits", visits),
         row("source_rating", source_rating),
-        row("mtime", (!db.mtime_text.is_empty()).then(|| (db.mtime_text.clone(), file()))),
-        row("size", Some((db.size_text.clone(), file()))),
-        row("format", (!format.is_empty()).then(|| (format.to_owned(), String::new()))),
+        row("mtime", (!db.mtime_text.is_empty()).then(|| db.mtime_text.clone())),
+        row("size", Some(db.size_text.clone())),
+        row("format", (!format.is_empty()).then(|| format.to_owned())),
     ]
 }
 
@@ -964,9 +987,8 @@ mod tests {
         }
     }
 
-    fn get<'a>(rows: &'a [Row], key: &str) -> (&'a str, &'a str) {
-        let r = rows.iter().find(|r| r.key == key).unwrap();
-        (r.value.as_str(), r.source.as_str())
+    fn get<'a>(rows: &'a [Row], key: &str) -> &'a str {
+        rows.iter().find(|r| r.key == key).unwrap().value.as_str()
     }
 
     #[test]
@@ -974,30 +996,33 @@ mod tests {
         let json = JsonMeta { title_japanese: Some("題J".into()), artists: vec!["A1".into(), "A2".into()], ..Default::default() };
         let l = loaded(Some(json), &[("Title", "題C"), ("Writer", "W"), ("Publisher", "P"), ("LanguageISO", "ja")], 0, None);
         let rows = summary_rows("x.zip", "ZIP", Some(&l), &db(0));
-        assert_eq!(get(&rows, "title"), ("題J", "meta.json"));
-        assert_eq!(get(&rows, "author"), ("A1, A2", "meta.json"));
-        assert_eq!(get(&rows, "group"), ("P", "ComicInfo"));
-        assert_eq!(get(&rows, "language"), ("ja", "ComicInfo"));
+        assert_eq!(get(&rows, "title"), "題J");
+        assert_eq!(get(&rows, "author"), "A1, A2");
+        assert_eq!(get(&rows, "group"), "P");
+        assert_eq!(get(&rows, "language"), "ja");
         let l = loaded(None, &[("Penciller", "Pen")], 0, None);
         let rows = summary_rows("本の名前.zip", "ZIP", Some(&l), &db(0));
-        assert_eq!(get(&rows, "title").0, "本の名前");
-        assert_eq!(get(&rows, "author"), ("Pen", "ComicInfo"));
-        assert_eq!(get(&rows, "group"), (NONE_TEXT, ""));
+        assert_eq!(get(&rows, "title"), "本の名前");
+        assert_eq!(get(&rows, "author"), "Pen");
+        assert_eq!(get(&rows, "group"), NONE_TEXT);
     }
 
     #[test]
     fn pages_prefer_db_then_image_count_and_public_rating_prefers_info_txt() {
         let l = loaded(None, &[], 33, Some(482));
         let rows = summary_rows("x.zip", "ZIP", Some(&l), &db(40));
-        assert_eq!(get(&rows, "pages").0, "40");
-        assert_eq!(get(&rows, "source_rating"), (meta::format_source_rating(482).as_str(), "info.txt"));
-        let rows = summary_rows("x.zip", "ZIP", Some(&l), &db(0));
-        assert_eq!(get(&rows, "pages").0, "33");
-        let mut d = db(0);
+        assert_eq!(get(&rows, "pages"), "40");
+        // info.txt の値（482）が、DBの記録より優先される
+        let mut d = db(40);
         d.source_rating = crate::neko_dir::SourceRating::Value(300);
+        let rows = summary_rows("x.zip", "ZIP", Some(&l), &d);
+        assert_eq!(get(&rows, "source_rating"), meta::format_source_rating(482));
+        let rows = summary_rows("x.zip", "ZIP", Some(&l), &db(0));
+        assert_eq!(get(&rows, "pages"), "33");
         let rows = summary_rows("x.7z", "7Z", None, &d);
-        assert_eq!(get(&rows, "source_rating").0, meta::format_source_rating(300));
-        assert_eq!(get(&rows, "pages"), (NONE_TEXT, ""));
+        assert_eq!(get(&rows, "source_rating"), meta::format_source_rating(300));
+        let rows = summary_rows("x.7z", "7Z", None, &db(0));
+        assert_eq!(get(&rows, "pages"), NONE_TEXT);
     }
 
     #[test]

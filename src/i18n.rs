@@ -2957,22 +2957,6 @@ impl Lang {
         }
     }
 
-    /// 詳細モード: 統合表の値の出どころ（ファイル名で示せるものは呼び出し側がそのまま出す）。
-    pub fn detail_mode_source(self, key: &str) -> &'static str {
-        let (ja, en, zh) = match key {
-            "db" => ("DB", "DB", "DB"),
-            "file" => ("ファイル", "File", "文件"),
-            "file_name" => ("ファイル名", "File name", "文件名"),
-            "image_count" => ("画像数", "Image count", "图片数"),
-            _ => ("", "", ""),
-        };
-        match self {
-            Lang::Japanese => ja,
-            Lang::English  => en,
-            Lang::Chinese  => zh,
-        }
-    }
-
     /// 詳細モード: 7z・tar のメタ（まだ読まない）。
     pub fn detail_mode_meta_unsupported(self) -> &'static str {
         match self {
@@ -2985,7 +2969,7 @@ impl Lang {
     /// 詳細モード: 右下ペインの小見出し（原文）。
     pub fn detail_mode_raw_heading(self) -> &'static str {
         match self {
-            Lang::Japanese => "原文",
+            Lang::Japanese => "メタデータ",
             Lang::English  => "Source text",
             Lang::Chinese  => "原文",
         }
