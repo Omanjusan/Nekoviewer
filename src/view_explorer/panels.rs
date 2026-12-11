@@ -3440,6 +3440,7 @@ impl NekoviewApp {
             self.draw_detail_mode(ui);
             return;
         }
+        self.leave_detail_mode_if_needed();
 
         let folder_entries = self.folder_grid_entries();
         let cell_h = self.config.thumb_size as f32;

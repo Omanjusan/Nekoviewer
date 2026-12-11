@@ -63,6 +63,8 @@ pub(super) struct DetailModeState {
     /// 「詳細モードでの閲覧をしおりに反映させない」。ONなら、しおり保存がONのアーカイブでも
     /// セレクターをしおりの位置から始めない（先頭から。しおりの印は出す）。詳細モードはしおりを書き換えない（ON/OFFに関係なく）。
     ignore_bookmark: bool,
+    /// 前のフレームで詳細モードを描いたか。抜けたフレームでカード・リストの選択を中央へ寄せる（P5）。
+    was_active: bool,
 }
 
 /// セレクター。ページ一覧が届いたときに1回だけ、しおりの位置へ合わせる（`resolved`）。その後は自由に動かせる。
@@ -95,7 +97,7 @@ enum PagesView {
 
 impl Default for DetailModeState {
     fn default() -> Self {
-        Self { left_ratio: LEFT_RATIO_DEFAULT, top_ratio: TOP_RATIO_DEFAULT, strip_h: None, meta_ratio: META_RATIO_DEFAULT, meta: None, centered_for: None, selector: None, pages: None, ignore_bookmark: false }
+        Self { left_ratio: LEFT_RATIO_DEFAULT, top_ratio: TOP_RATIO_DEFAULT, strip_h: None, meta_ratio: META_RATIO_DEFAULT, meta: None, centered_for: None, selector: None, pages: None, ignore_bookmark: false, was_active: false }
     }
 }
 
@@ -162,12 +164,18 @@ fn split_panes(area: egui::Rect, left_ratio: f32, top_ratio: f32) -> PaneRects {
 const EMPTY_CELL: egui::Color32 = egui::Color32::from_gray(60);
 const SELECTOR_COLOR: egui::Color32 = egui::Color32::from_rgb(50, 120, 230);
 const BOOKMARK_COLOR: egui::Color32 = egui::Color32::from_rgb(232, 163, 61);
+/// 左ペインの移動の表示（グリーンディスプレイ風）。
+const NAV_GREEN: egui::Color32 = egui::Color32::from_rgb(70, 230, 110);
+const NAV_GREEN_HOT: egui::Color32 = egui::Color32::from_rgb(150, 255, 170);
+const NAV_GREEN_DIM: egui::Color32 = egui::Color32::from_rgb(40, 100, 55);
+const NAV_BG: egui::Color32 = egui::Color32::from_rgba_premultiplied(0, 12, 0, 215);
 
 impl NekoviewApp {
     pub(super) fn draw_detail_mode(&mut self, ui: &mut egui::Ui) {
         // キーボードの上下移動は1列として扱う。カード・リストの位置補正は、戻ったときに古い形と比べないよう捨てる。
         self.explorer_cols = 1;
         self.layout_snapshot = None;
+        self.detail_mode.was_active = true;
 
         let full = ui.available_rect_before_wrap();
         let strip_h = strip_height(self.detail_mode.strip_h, self.config.thumb_size as f32, full.height());
@@ -255,6 +263,14 @@ impl NekoviewApp {
         } else if self.network_gate(path) {
             self.open_at_entry = Some((path.to_path_buf(), entry_name.to_owned()));
             self.start_archive_open(path.to_path_buf());
+        }
+    }
+
+    /// 詳細モードを抜けた最初のフレーム（カード・リストの描画の冒頭）で呼ぶ。帯で選び直した
+    /// アーカイブが画面外に残らないよう、列数が決まった後に選択を中央へ寄せる（類似一覧から戻るときと同じ経路）。
+    pub(super) fn leave_detail_mode_if_needed(&mut self) {
+        if std::mem::take(&mut self.detail_mode.was_active) {
+            self.selection_scroll_pending = true;
         }
     }
 
@@ -383,19 +399,19 @@ impl NekoviewApp {
     }
 
     /// 左ペイン: セレクターのページを、ペインの大きさでデコードして出す。届くまではサムネを引き伸ばして出す。
+    /// ペインの下端中央（下枠から数px上）に、移動の表示（`<<` `<` ページ/最大 `>` `>>`）を重ねる。
+    /// 画像の大きさに合わせると、ページごとに上下へぶれて押しにくいので、ペインに固定する。
     fn draw_detail_left(&mut self, ui: &mut egui::Ui, rect: egui::Rect, path: &std::path::Path, view: &PagesView, pages: &mut DetailPages) {
-        let footer_h = 22.0;
-        let area = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() - footer_h)).shrink(14.0);
-        let footer = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - footer_h), rect.max);
+        let area = rect.shrink(14.0);
         let painter = ui.painter_at(rect);
-        painter.hline(footer.x_range(), footer.top(), ui.visuals().widgets.noninteractive.bg_stroke);
         let weak = ui.visuals().weak_text_color();
         if let Some(msg) = Self::pages_message(view) {
             painter.text(area.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(14.0), weak);
             return;
         }
         let PagesView::Ready(list) = view else { return };
-        let sel = self.detail_mode.selector.as_ref().map_or(0, |s| s.pos).min(list.len() - 1);
+        let last = list.len() - 1;
+        let sel = self.detail_mode.selector.as_ref().map_or(0, |s| s.pos).min(last);
         let page = &list[sel];
         let edge = detail_pages::quantize_edge(area.width().max(area.height()) * ui.ctx().pixels_per_point());
         let (big, failed) = pages.big(path, page, edge);
@@ -412,13 +428,68 @@ impl NekoviewApp {
                 painter.text(img.center(), egui::Align2::CENTER_CENTER, mark, egui::FontId::proportional(16.0), weak);
             }
         }
-        painter.text(
-            egui::pos2(footer.left() + 10.0, footer.center().y),
-            egui::Align2::LEFT_CENTER,
-            format!("{} / {}    {}", sel + 1, list.len(), page.display_name),
-            egui::FontId::proportional(12.0),
-            weak,
-        );
+        if let Some(to) = Self::draw_page_nav(ui, rect, sel, last)
+            && let Some(s) = self.detail_mode.selector.as_mut()
+        {
+            s.pos = to;
+            // 右上の格子でも、移った先のセルが見えるところへいきなり移る。
+            s.scroll = true;
+        }
+    }
+
+    /// 移動の表示（グリーンディスプレイ風）。ペインの下端中央に固定する（下枠との間は `BOTTOM_MARGIN`）。
+    /// 左右もペインの中央に固定し、狭いときはペインからはみ出さないよう左端へ寄せる。
+    /// 押されたボタンの移動先（一覧での添字）を返す。端ではそちら向きのボタンを押せない。
+    fn draw_page_nav(ui: &mut egui::Ui, pane: egui::Rect, sel: usize, last: usize) -> Option<usize> {
+        const H: f32 = 24.0;
+        const BTN_W: f32 = 30.0;
+        const GAP: f32 = 4.0;
+        const BOTTOM_MARGIN: f32 = 6.0;
+        let font = egui::FontId::monospace(13.0);
+        let label = format!("{} / {}", sel + 1, last + 1);
+        let label_w = ui.painter().layout_no_wrap(label.clone(), font.clone(), NAV_GREEN).size().x + 16.0;
+        let total_w = BTN_W * 4.0 + label_w + GAP * 4.0;
+        let x = (pane.center().x - total_w / 2.0).clamp(pane.left() + 4.0, (pane.right() - total_w - 4.0).max(pane.left() + 4.0));
+        let y = (pane.bottom() - H - BOTTOM_MARGIN).max(pane.top() + 4.0);
+        let t = i18n::t();
+        let buttons: [(&str, usize, bool, &str); 4] = [
+            ("<<", 0, sel > 0, t.detail_mode_nav_first()),
+            ("<", sel.saturating_sub(1), sel > 0, t.detail_mode_nav_prev()),
+            (">", (sel + 1).min(last), sel < last, t.detail_mode_nav_next()),
+            (">>", last, sel < last, t.detail_mode_nav_last()),
+        ];
+        let painter = ui.painter_at(pane);
+        let boxed = |r: egui::Rect, color: egui::Color32| {
+            painter.rect_filled(r, 3.0, NAV_BG);
+            painter.rect_stroke(r, 3.0, egui::Stroke::new(1.0, color), egui::StrokeKind::Inside);
+        };
+        let mut cursor = x;
+        let mut to = None;
+        for (i, (text, target, enabled, hint)) in buttons.iter().enumerate() {
+            if i == 2 {
+                let r = egui::Rect::from_min_size(egui::pos2(cursor, y), egui::vec2(label_w, H));
+                boxed(r, NAV_GREEN);
+                painter.text(r.center(), egui::Align2::CENTER_CENTER, &label, font.clone(), NAV_GREEN);
+                cursor += label_w + GAP;
+            }
+            let r = egui::Rect::from_min_size(egui::pos2(cursor, y), egui::vec2(BTN_W, H));
+            let sense = if *enabled { egui::Sense::click() } else { egui::Sense::hover() };
+            let resp = ui.interact(r, ui.id().with(("detail_nav", i)), sense).on_hover_text(*hint);
+            let color = if !enabled {
+                NAV_GREEN_DIM
+            } else if resp.hovered() {
+                NAV_GREEN_HOT
+            } else {
+                NAV_GREEN
+            };
+            boxed(r, color);
+            painter.text(r.center(), egui::Align2::CENTER_CENTER, *text, font.clone(), color);
+            if *enabled && resp.clicked() {
+                to = Some(*target);
+            }
+            cursor += BTN_W + GAP;
+        }
+        to
     }
 
     /// 右上ペイン: アーカイブ内サムネの格子。大きさはカードのサムネ設定に従う。見えているセルだけ要求する。
@@ -498,8 +569,10 @@ impl NekoviewApp {
                             response.clone().on_hover_text(&page.display_name);
                         }
                         if scroll_to_selector && pos == selector {
-                            // しおりの位置へは、流さずにいきなり移る。
-                            ui.scroll_to_rect_animation(cell, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+                            // しおりの位置・移動ボタンの移動先へは、見えていなければ流さずにいきなり移る。
+                            if !ui.clip_rect().contains_rect(cell) {
+                                ui.scroll_to_rect_animation(cell, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+                            }
                             scroll_to_selector = false;
                         }
                         if response.double_clicked() {

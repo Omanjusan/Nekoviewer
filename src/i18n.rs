@@ -2704,6 +2704,39 @@ impl Lang {
         }
     }
 
+    /// 詳細モード: 左ペインの移動ボタンのホバー。
+    pub fn detail_mode_nav_first(self) -> &'static str {
+        match self {
+            Lang::Japanese => "先頭へ",
+            Lang::English  => "First page",
+            Lang::Chinese  => "首页",
+        }
+    }
+
+    pub fn detail_mode_nav_prev(self) -> &'static str {
+        match self {
+            Lang::Japanese => "前のページ",
+            Lang::English  => "Previous page",
+            Lang::Chinese  => "上一页",
+        }
+    }
+
+    pub fn detail_mode_nav_next(self) -> &'static str {
+        match self {
+            Lang::Japanese => "次のページ",
+            Lang::English  => "Next page",
+            Lang::Chinese  => "下一页",
+        }
+    }
+
+    pub fn detail_mode_nav_last(self) -> &'static str {
+        match self {
+            Lang::Japanese => "巻末へ",
+            Lang::English  => "Last page",
+            Lang::Chinese  => "末页",
+        }
+    }
+
     /// 詳細モード: 「詳細モードでの閲覧をしおりに反映させない」チェックボックス。
     pub fn detail_mode_ignore_bookmark_label(self) -> &'static str {
         match self {
