@@ -65,6 +65,8 @@ pub(super) enum PaneBody {
     /// meta.json。整形できたら `Some(項目)`、できなければ本文をそのまま出す。
     Json(String, Option<JsonMeta>),
     Text(String),
+    /// 項目名と値の組（PDFの文書情報など）。項目名は表示用に訳してある。
+    Fields(Vec<(String, String)>),
     Message(&'static str),
 }
 
@@ -347,6 +349,15 @@ pub(super) fn draw_pane_body(ui: &mut egui::Ui, body: &PaneBody) {
         // 項目を拾えなかった meta.json は、本文をそのまま出す。
         PaneBody::Json(raw, None) => body_label(ui, raw),
         PaneBody::Text(text) => body_label(ui, text),
+        PaneBody::Fields(rows) => {
+            egui::Grid::new("detail_fields").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                for (key, value) in rows {
+                    ui.label(egui::RichText::new(key).weak());
+                    body_label(ui, value);
+                    ui.end_row();
+                }
+            });
+        }
         PaneBody::Message(m) => {
             ui.label(*m);
         }

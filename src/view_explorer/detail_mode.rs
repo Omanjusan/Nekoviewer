@@ -719,8 +719,7 @@ impl NekoviewApp {
         let stale = self.detail_mode.meta.as_ref().is_none_or(|m| m.path != path);
         if stale {
             let source = detail_source(path);
-            // PDFのメタ（文書情報）は次の段階で読む。それまでは対象外の表示。
-            let readable = !matches!(source, DetailSource::None | DetailSource::Pdf);
+            let readable = source != DetailSource::None;
             let state = if readable { MetaState::Loading } else { MetaState::Unsupported };
             // zip はすぐ、7z・tar は同じアーカイブを `SOLID_READ_DELAY` 選び続けてから読み始める。
             let start_at = readable.then(|| {
@@ -739,10 +738,15 @@ impl NekoviewApp {
             m.start_at = None;
             let (tx, rx) = mpsc::channel();
             let p = path.to_path_buf();
-            let solid = m.source == DetailSource::Solid;
+            let source = m.source;
             let ctx = ctx.clone();
             std::thread::spawn(move || {
-                let got = if solid { read_solid(&p) } else { meta::read_zip_bundle(&p).map(|b| (b, None)) };
+                let got = match source {
+                    DetailSource::Solid => read_solid(&p).map(|(b, map)| (LoadedMeta::from_bundle(b), map)),
+                    // PDFは文書情報（Info辞書）だけ。開けない（暗号化・壊れている）なら「読めない」。
+                    DetailSource::Pdf => crate::fs::archive::pdf::read_info(&p).ok().map(|i| (LoadedMeta::from_pdf(i), None)),
+                    _ => meta::read_zip_bundle(&p).map(|b| (LoadedMeta::from_bundle(b), None)),
+                };
                 let _ = tx.send(got);
                 ctx.request_repaint();
             });
@@ -758,9 +762,9 @@ impl NekoviewApp {
         m.rx = None;
         let mut extracted = None;
         m.state = match got {
-            Some((b, map)) => {
+            Some((loaded, map)) => {
                 extracted = map;
-                MetaState::Loaded(Box::new(LoadedMeta::from_bundle(b)))
+                MetaState::Loaded(Box::new(loaded))
             }
             None => MetaState::Unreadable,
         };
@@ -851,13 +855,38 @@ pub(super) struct LoadedMeta {
     json: Option<JsonMeta>,
     image_count: usize,
     sections: Vec<(String, PaneBody)>,
+    /// PDFの文書情報（Info辞書）。zip・7z・tar は None。
+    pdf: Option<crate::fs::archive::pdf::PdfInfo>,
 }
 
 impl LoadedMeta {
     fn from_bundle(b: ZipBundle) -> Self {
         let json = b.detail.meta_json.as_deref().and_then(JsonMeta::parse);
         let sections = super::detail_window::sections_of(&b.detail);
-        Self { detail: b.detail, json, image_count: b.image_count, sections }
+        Self { detail: b.detail, json, image_count: b.image_count, sections, pdf: None }
+    }
+
+    /// PDF: 「メタデータ」には「PDF情報」の折りたたみ1つ（文書情報の全項目＋PDFのバージョン）。
+    fn from_pdf(info: crate::fs::archive::pdf::PdfInfo) -> Self {
+        let mut rows: Vec<(String, String)> = info.fields.iter().map(|(f, v)| (pdf_field_label(*f).to_owned(), v.clone())).collect();
+        rows.push((i18n::tr("PDFバージョン", "PDF version", "PDF版本").to_owned(), info.version.clone()));
+        let sections = vec![(i18n::tr("PDF情報", "PDF info", "PDF信息").to_owned(), PaneBody::Fields(rows))];
+        Self { detail: DetailMeta::default(), json: None, image_count: info.page_count, sections, pdf: Some(info) }
+    }
+}
+
+/// PDFの文書情報の項目名。
+fn pdf_field_label(f: crate::fs::archive::pdf::PdfInfoField) -> &'static str {
+    use crate::fs::archive::pdf::PdfInfoField as F;
+    match f {
+        F::Title => i18n::tr("題名", "Title", "标题"),
+        F::Author => i18n::tr("作者", "Author", "作者"),
+        F::Subject => i18n::tr("主題", "Subject", "主题"),
+        F::Keywords => i18n::tr("キーワード", "Keywords", "关键词"),
+        F::Creator => i18n::tr("作成アプリ", "Creator", "创建程序"),
+        F::Producer => i18n::tr("PDF変換", "Producer", "PDF生成程序"),
+        F::Created => i18n::tr("作成日時", "Created", "创建时间"),
+        F::Modified => i18n::tr("更新日時", "Modified", "修改时间"),
     }
 }
 
@@ -875,8 +904,8 @@ pub(super) struct MetaLoad {
     source: DetailSource,
     /// 読み始める時刻（7z・tar は少し待つ）。読み始めたら None。
     start_at: Option<std::time::Instant>,
-    /// 結果: 詳細と、7z・tar なら画像の表。
-    rx: Option<mpsc::Receiver<Option<(ZipBundle, Option<detail_pages::ExtractedMap>)>>>,
+    /// 結果: 整形済みのメタと、7z・tar なら画像の表。
+    rx: Option<mpsc::Receiver<Option<(LoadedMeta, Option<detail_pages::ExtractedMap>)>>>,
     state: MetaState,
 }
 
@@ -1010,8 +1039,17 @@ fn summary_rows(file_name: &str, format: &str, loaded: Option<&LoadedMeta>, db: 
     let joined = |v: &[String]| (!v.is_empty()).then(|| v.join(", "));
     let stem = std::path::Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or(file_name).to_owned();
 
-    let title = nonempty(json.and_then(|j| j.title_japanese.clone())).or_else(|| comic("Title")).unwrap_or(stem);
-    let author = json.and_then(|j| joined(&j.artists)).or_else(|| comic("Writer")).or_else(|| comic("Penciller"));
+    let pdf = |f| loaded.and_then(|l| l.pdf.as_ref()).and_then(|p| p.get(f)).map(str::to_owned);
+    use crate::fs::archive::pdf::PdfInfoField;
+    let title = nonempty(json.and_then(|j| j.title_japanese.clone()))
+        .or_else(|| comic("Title"))
+        .or_else(|| pdf(PdfInfoField::Title))
+        .unwrap_or(stem);
+    let author = json
+        .and_then(|j| joined(&j.artists))
+        .or_else(|| comic("Writer"))
+        .or_else(|| comic("Penciller"))
+        .or_else(|| pdf(PdfInfoField::Author));
     let group = json.and_then(|j| joined(&j.groups)).or_else(|| comic("Publisher"));
     let language = json.and_then(|j| joined(&j.languages)).or_else(|| comic("LanguageISO"));
     let pages = if db.page_count > 0 {
@@ -1098,6 +1136,7 @@ mod tests {
             json,
             image_count,
             sections: Vec::new(),
+            pdf: None,
         }
     }
 
@@ -1119,6 +1158,31 @@ mod tests {
         assert_eq!(get(&rows, "title"), "本の名前");
         assert_eq!(get(&rows, "author"), "Pen");
         assert_eq!(get(&rows, "group"), NONE_TEXT);
+    }
+
+    #[test]
+    fn pdf_info_fills_title_author_and_pages_and_lists_all_fields() {
+        use crate::fs::archive::pdf::{PdfInfo, PdfInfoField as F};
+        let info = PdfInfo {
+            fields: vec![(F::Title, "題P".into()), (F::Author, "著P".into()), (F::Keywords, "k1, k2".into())],
+            page_count: 12,
+            version: "1.7".into(),
+        };
+        let l = LoadedMeta::from_pdf(info);
+        let rows = summary_rows("x.pdf", "PDF", Some(&l), &db(0));
+        assert_eq!(get(&rows, "title"), "題P");
+        assert_eq!(get(&rows, "author"), "著P");
+        assert_eq!(get(&rows, "pages"), "12");
+        assert_eq!(get(&rows, "format"), "PDF");
+        // 「メタデータ」は「PDF情報」1つ。統合表に無い Keywords と版もここに出る。
+        assert_eq!(l.sections.len(), 1);
+        let PaneBody::Fields(f) = &l.sections[0].1 else { panic!("項目の表") };
+        assert_eq!(f.len(), 4);
+        assert_eq!(f[2].1, "k1, k2");
+        assert_eq!(f[3].1, "1.7");
+        // 題名が無ければファイル名。
+        let l = LoadedMeta::from_pdf(PdfInfo { page_count: 1, version: "1.4".into(), ..Default::default() });
+        assert_eq!(get(&summary_rows("本.pdf", "PDF", Some(&l), &db(0)), "title"), "本");
     }
 
     #[test]

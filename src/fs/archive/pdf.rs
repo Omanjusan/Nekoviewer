@@ -526,6 +526,130 @@ pub(crate) fn load_first_page_image(path: &Path) -> Option<image::DynamicImage> 
 }
 
 // ---------------------------------------------------------------------------
+// 文書情報（Info辞書）: 詳細モードのメタ表示用。XMP は読まない
+// ---------------------------------------------------------------------------
+
+/// 文書情報の項目（表示順）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdfInfoField {
+    Title,
+    Author,
+    Subject,
+    Keywords,
+    Creator,
+    Producer,
+    Created,
+    Modified,
+}
+
+/// PDFの文書情報。値は表示用に安全化済み。空の項目は持たない。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PdfInfo {
+    pub fields: Vec<(PdfInfoField, String)>,
+    pub page_count: usize,
+    /// ヘッダ（または Catalog の /Version）の版。`1.7` など。
+    pub version: String,
+}
+
+impl PdfInfo {
+    pub fn get(&self, field: PdfInfoField) -> Option<&str> {
+        self.fields.iter().find(|(f, _)| *f == field).map(|(_, v)| v.as_str())
+    }
+}
+
+/// PDFDocEncoding（PDFの文字列の既定の符号化）の、Latin-1 と違う所。0x18〜0x1F と 0x80〜0xA0。
+fn pdf_doc_char(b: u8) -> char {
+    const LOW: [char; 8] = ['\u{02D8}', '\u{02C7}', '\u{02C6}', '\u{02D9}', '\u{02DD}', '\u{02DB}', '\u{02DA}', '\u{02DC}'];
+    const HIGH: [char; 33] = [
+        '\u{2022}', '\u{2020}', '\u{2021}', '\u{2026}', '\u{2014}', '\u{2013}', '\u{0192}', '\u{2044}', '\u{2039}', '\u{203A}',
+        '\u{2212}', '\u{2030}', '\u{201E}', '\u{201C}', '\u{201D}', '\u{2018}', '\u{2019}', '\u{201A}', '\u{2122}', '\u{FB01}',
+        '\u{FB02}', '\u{0141}', '\u{0152}', '\u{0160}', '\u{0178}', '\u{017D}', '\u{0131}', '\u{0142}', '\u{0153}', '\u{0161}',
+        '\u{017E}', '\u{FFFD}', '\u{20AC}',
+    ];
+    match b {
+        0x18..=0x1F => LOW[(b - 0x18) as usize],
+        0x80..=0xA0 => HIGH[(b - 0x80) as usize],
+        0xAD => '\u{FFFD}',
+        _ => b as char,
+    }
+}
+
+/// PDFの文字列（テキスト文字列）を読める文字にする。
+/// - 先頭が FE FF → UTF-16BE（仕様どおり）、FF FE → UTF-16LE（仕様外だが実在する）、EF BB BF → UTF-8（PDF 2.0）
+/// - BOMなしで非ASCIIを含み、UTF-8 として正しければ UTF-8（仕様外だが日本語のPDFで多い）
+/// - それ以外は PDFDocEncoding
+///
+/// 最後に表示用の安全化（制御文字・BiDi・過剰な結合文字の除去）をして、前後の空白を落とす。
+pub(crate) fn decode_pdf_text(b: &[u8]) -> String {
+    let utf16 = |rest: &[u8], be: bool| {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    let raw = if let Some(rest) = b.strip_prefix(&[0xFE, 0xFF]) {
+        utf16(rest, true)
+    } else if let Some(rest) = b.strip_prefix(&[0xFF, 0xFE]) {
+        utf16(rest, false)
+    } else if let Some(rest) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        String::from_utf8_lossy(rest).into_owned()
+    } else if !b.is_ascii() && let Ok(s) = std::str::from_utf8(b) {
+        s.to_owned()
+    } else {
+        b.iter().map(|&c| pdf_doc_char(c)).collect()
+    };
+    super::meta::sanitize_text(&raw).trim().to_owned()
+}
+
+fn format_pdf_date(d: &hayro::hayro_syntax::object::DateTime) -> String {
+    let base = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", d.year, d.month, d.day, d.hour, d.minute, d.second);
+    if d.utc_offset_hour == 0 && d.utc_offset_minute == 0 {
+        base
+    } else {
+        let sign = if d.utc_offset_hour < 0 { '-' } else { '+' };
+        format!("{base} ({sign}{:02}:{:02})", d.utc_offset_hour.unsigned_abs(), d.utc_offset_minute)
+    }
+}
+
+fn version_text(v: hayro::hayro_syntax::PdfVersion) -> &'static str {
+    use hayro::hayro_syntax::PdfVersion as V;
+    match v {
+        V::Pdf10 => "1.0",
+        V::Pdf11 => "1.1",
+        V::Pdf12 => "1.2",
+        V::Pdf13 => "1.3",
+        V::Pdf14 => "1.4",
+        V::Pdf15 => "1.5",
+        V::Pdf16 => "1.6",
+        V::Pdf17 => "1.7",
+        V::Pdf20 => "2.0",
+    }
+}
+
+/// 文書情報（Info辞書）とページ数・版を読む。開けなければその理由。
+pub fn read_info(path: &Path) -> Result<PdfInfo, PdfOpenError> {
+    let (_, pdf) = open_pdf_path(path)?;
+    let m = pdf.metadata();
+    let text = |v: &Option<Box<[u8]>>| v.as_deref().map(decode_pdf_text).filter(|s| !s.is_empty());
+    let candidates = [
+        (PdfInfoField::Title, text(&m.title)),
+        (PdfInfoField::Author, text(&m.author)),
+        (PdfInfoField::Subject, text(&m.subject)),
+        (PdfInfoField::Keywords, text(&m.keywords)),
+        (PdfInfoField::Creator, text(&m.creator)),
+        (PdfInfoField::Producer, text(&m.producer)),
+        (PdfInfoField::Created, m.creation_date.as_ref().map(format_pdf_date)),
+        (PdfInfoField::Modified, m.modification_date.as_ref().map(format_pdf_date)),
+    ];
+    Ok(PdfInfo {
+        fields: candidates.into_iter().filter_map(|(f, v)| v.map(|v| (f, v))).collect(),
+        page_count: pdf.pages().len(),
+        version: version_text(pdf.version()).to_owned(),
+    })
+}
+
+// ---------------------------------------------------------------------------
 // バイト列の共有: FileCache に載らない大きなPDFでも、ワーカースレッドごとに丸ごと読まない
 // ---------------------------------------------------------------------------
 
@@ -1050,5 +1174,51 @@ mod tests {
         let fa = crate::file_identity::compute_fp(&a).unwrap().unwrap();
         assert_eq!(fa, crate::file_identity::compute_fp(&b).unwrap().unwrap(), "同じ内容は同じFP（パスに依らない）");
         assert_ne!(fa, crate::file_identity::compute_fp(&c).unwrap().unwrap(), "内容が違えば別FP");
+    }
+
+    // --- 文書情報 ---
+
+    #[test]
+    fn decodes_pdf_text_strings() {
+        assert_eq!(decode_pdf_text(b"Hello"), "Hello");
+        // UTF-16BE（BOM付き）: 「日本語」
+        assert_eq!(decode_pdf_text(&[0xFE, 0xFF, 0x65, 0xE5, 0x67, 0x2C, 0x8A, 0x9E]), "日本語");
+        // UTF-16LE（BOM付き・仕様外）
+        assert_eq!(decode_pdf_text(&[0xFF, 0xFE, 0xE5, 0x65]), "日");
+        // UTF-8（BOM付き・BOMなし）
+        assert_eq!(decode_pdf_text("\u{FEFF}題名".as_bytes()), "題名");
+        assert_eq!(decode_pdf_text("題名".as_bytes()), "題名");
+        // PDFDocEncoding: 0x84=em dash, 0x92=™, 0xE9=é(Latin-1と同じ)
+        assert_eq!(decode_pdf_text(&[b'A', 0x84, b'B', 0x92, 0xE9]), "A\u{2014}B\u{2122}\u{e9}");
+        // 制御文字は落とし、前後の空白も落とす。
+        assert_eq!(decode_pdf_text(b"  a\x07b  "), "ab");
+    }
+
+    #[test]
+    fn reads_info_dictionary() {
+        // Info辞書を6番目のオブジェクトとして持つPDF。
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 >>".to_vec(),
+            b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 3 0 R >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 3 0 R >>".to_vec(),
+            b"<< /Title <FEFF65E5672C8A9E> /Author (Neko) /Keywords () /CreationDate (D:20260102030405+09'00') /Producer (gen\\(x\\)) >>".to_vec(),
+        ];
+        let bytes = test_pdf::build(&objs);
+        // build は /Info を付けないので trailer を書き換える。
+        let s = String::from_utf8_lossy(&bytes).replace("/Root 1 0 R >>", "/Root 1 0 R /Info 6 0 R >>");
+        let path = write_temp("info.pdf", s.as_bytes());
+        let info = read_info(&path).unwrap();
+        assert_eq!(info.page_count, 2);
+        assert_eq!(info.version, "1.7");
+        assert_eq!(info.get(PdfInfoField::Title), Some("日本語"));
+        assert_eq!(info.get(PdfInfoField::Author), Some("Neko"));
+        assert_eq!(info.get(PdfInfoField::Keywords), None, "空の項目は持たない");
+        assert_eq!(info.get(PdfInfoField::Producer), Some("gen(x)"));
+        assert_eq!(info.get(PdfInfoField::Created), Some("2026-01-02 03:04:05 (+09:00)"));
+        // Info辞書なし・暗号化
+        assert!(read_info(&write_temp("noinfo.pdf", &test_pdf::vector_pages(1, 100, 100))).unwrap().fields.is_empty());
+        assert_eq!(read_info(&fixture("enc_user.pdf")), Err(PdfOpenError::Encrypted));
     }
 }
