@@ -32,6 +32,27 @@ pub use tar::extract_all_images_tar_path;
 pub use zip::load_bytes_from_archive;
 pub(crate) use zip::FastZip;
 
+/// 書庫の中の1ファイルを読む上限（展開後のバイト数）。これを超えるファイルは読めなかった扱いにする。
+/// 細工された書庫（圧縮爆弾・サイズの偽装）で、メモリを使い切って異常終了しないようにする。
+pub(crate) const MAX_ENTRY_BYTES: u64 = 1 << 30;
+
+/// 書庫の中の1ファイルを、上限 `MAX_ENTRY_BYTES` つきで全部読む。`declared` は書庫に書かれた展開後サイズ。
+/// 上限を超える・読み取りエラーなら None（途中まで読んだものは返さない）。
+/// `declared` は信用しない: 事前確保は `PREALLOC_CAP` までで、実際に読んだ量でも上限を確かめる。
+pub(crate) fn read_entry_capped(r: impl std::io::Read, declared: u64) -> Option<Vec<u8>> {
+    read_entry_capped_at(r, declared, MAX_ENTRY_BYTES)
+}
+
+fn read_entry_capped_at(r: impl std::io::Read, declared: u64, max: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if declared > max {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(declared.min(zip_cd::PREALLOC_CAP) as usize);
+    r.take(max + 1).read_to_end(&mut buf).ok()?;
+    (buf.len() as u64 <= max).then_some(buf)
+}
+
 /// ZIP/CBZ/7z/CB7 内の画像エントリ
 pub struct ImageEntry {
     /// ソート・表示用のファイル名（衝突時は "stem_01.ext" 形式）
@@ -373,6 +394,26 @@ fn collision_name(base: &str, count: usize) -> String {
         format!("{stem}_{count:02}{ext}")
     } else {
         format!("{base}_{count:02}")
+    }
+}
+
+#[cfg(test)]
+mod capped_read_tests {
+    use super::read_entry_capped_at;
+
+    #[test]
+    fn stops_at_the_limit_whatever_the_declared_size_is() {
+        let data = [5u8; 1000];
+        for declared in [0, 1, 1000] {
+            assert_eq!(read_entry_capped_at(&data[..], declared, 1000).unwrap(), data);
+            assert!(read_entry_capped_at(&data[..], declared, 999).is_none());
+        }
+        assert!(read_entry_capped_at(&data[..], 1001, 1000).is_none(), "自称サイズが上限を超えていれば読まない");
+        // 終わらないデータでも止まる。
+        assert!(read_entry_capped_at(std::io::repeat(0), 0, 1 << 20).is_none());
+        // 自称サイズが巨大でも、その分のメモリは確保しない。
+        let small = read_entry_capped_at(&data[..], 1 << 40, 1 << 41).unwrap();
+        assert!(small.capacity() as u64 <= super::zip_cd::PREALLOC_CAP);
     }
 }
 

@@ -627,10 +627,12 @@ pub fn read_solid_bundle(path: &Path) -> Option<(ZipBundle, ExtractedImages)> {
             let i = names.len();
             names.push(name.to_owned());
             if super::detect::is_image_entry_raw(name.as_bytes()) {
-                let mut buf = Vec::new();
-                if r.read_to_end(&mut buf).is_ok() {
+                // 書庫に書かれたサイズはここでは分からないので 0 を渡す（実際に読んだ量で上限を確かめる）。
+                if let Some(buf) = super::read_entry_capped(&mut *r, 0) {
                     images.insert(name.to_owned(), buf);
                 }
+                // 上限を超えて途中でやめたときも、ソリッドのストリームの位置を合わせる。
+                let _ = std::io::copy(r, &mut std::io::sink());
             } else if is_detail_candidate_name(name) {
                 let mut buf = Vec::new();
                 let _ = (&mut *r).take(META_JSON_LIMIT).read_to_end(&mut buf);

@@ -61,7 +61,13 @@ pub(crate) fn sum_image_entry_sizes_7z(path: &Path) -> u64 {
         .iter()
         .filter(|e| !e.is_directory && e.has_stream && is_image_entry_raw(e.name.as_bytes()))
         .map(|e| e.size)
-        .sum()
+        // 偽装された巨大なサイズで桁があふれて、小さい合計に化けないようにする。
+        .fold(0, u64::saturating_add)
+}
+
+/// エントリの残りを読み捨てる。ソリッドのブロックは1本のストリームなので、読み残すと次のエントリの位置がずれる。
+fn skip_rest(r: &mut dyn Read) {
+    let _ = std::io::copy(r, &mut std::io::sink());
 }
 
 /// 7z(ソリッド圧縮)は1エントリだけの取り出しがブロック先頭からの再展開になり非効率なため、
@@ -75,11 +81,11 @@ pub fn extract_all_images_7z<R: Read + Seek>(source: R) -> HashMap<String, Vec<u
     let mut out = HashMap::new();
     let _ = reader.for_each_entries(&mut |entry: &sevenz_rust2::ArchiveEntry, r: &mut dyn Read| {
         if !entry.is_directory && entry.has_stream && is_image_entry_raw(entry.name.as_bytes()) {
-            let mut buf = Vec::with_capacity(entry.size as usize);
-            if r.read_to_end(&mut buf).is_ok() {
+            if let Some(buf) = super::read_entry_capped(&mut *r, entry.size) {
                 out.insert(entry.name.clone(), buf);
             }
         }
+        skip_rest(r);
         Ok(true) // 全エントリを処理する
     });
     out
@@ -122,15 +128,13 @@ pub(crate) fn load_first_image_7z(path: &Path) -> Option<image::DynamicImage> {
 
     let mut result: Option<image::DynamicImage> = None;
     let _ = reader.for_each_entries(|entry: &sevenz_rust2::ArchiveEntry, r: &mut dyn Read| {
-        let mut buf = Vec::with_capacity(entry.size as usize);
-        // ソリッドストリーム内の位置整合のため、対象外エントリでも必ず読み切る。
-        let read_ok = r.read_to_end(&mut buf).is_ok();
-        if read_ok && !entry.is_directory && entry.has_stream && is_image_entry_raw(entry.name.as_bytes()) {
-            if let Some(img) = decode_image(&buf) {
+        if !entry.is_directory && entry.has_stream && is_image_entry_raw(entry.name.as_bytes()) {
+            if let Some(img) = super::read_entry_capped(&mut *r, entry.size).and_then(|buf| decode_image(&buf)) {
                 result = Some(img);
                 return Ok(false); // 見つかった時点でこのブロックの展開を打ち切る
             }
         }
+        skip_rest(r);
         Ok(true)
     });
     result
@@ -180,5 +184,32 @@ pub(crate) fn estimate_archive_memory_7z(
             estimate: ArchiveMemoryEstimate::Ok,
             prepared: Some(crate::cache::FileCacheEntry::Extracted(std::sync::Arc::new(map))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_fixtures;
+    use super::*;
+
+    /// まとめ圧縮では、画像以外のファイルも読み切らないと、後ろの画像の位置がずれて読めなくなる。
+    #[test]
+    fn images_after_other_files_in_a_solid_block_are_read() {
+        let dir = test_fixtures::temp_dir("7z_after_text");
+        let path = dir.join("a.7z");
+        let entries = vec![
+            ("info.txt".to_owned(), b"text ".repeat(50_000)),
+            ("001.png".to_owned(), test_fixtures::png_bytes(8, 8, 10)),
+            ("movie.mp4".to_owned(), vec![3; 300_000]),
+            ("002.png".to_owned(), test_fixtures::png_bytes(9, 9, 20)),
+        ];
+        test_fixtures::make_7z(&path, &entries);
+        let map = extract_all_images_7z_path(&path);
+        let first = load_first_image_7z(&path);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(map.len(), 2);
+        assert_eq!(map["001.png"], entries[1].1);
+        assert_eq!(map["002.png"], entries[3].1);
+        assert_eq!(first.map(|i| image::GenericImageView::dimensions(&i)), Some((8, 8)));
     }
 }

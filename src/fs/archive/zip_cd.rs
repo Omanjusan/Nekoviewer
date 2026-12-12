@@ -260,10 +260,39 @@ pub(crate) fn read_entry_limited<R: Read + Seek>(reader: &mut R, cd: &CentralDir
     Ok(out)
 }
 
+/// エントリ本体を全部読む。展開後のサイズが `super::MAX_ENTRY_BYTES` を超えるものは `Err`（途中までのものは返さない）。
+pub(crate) fn read_entry_whole<R: Read + Seek>(reader: &mut R, cd: &CentralDir, e: &CdEntry) -> Result<Vec<u8>, ()> {
+    read_entry_whole_at(reader, cd, e, super::MAX_ENTRY_BYTES)
+}
+
+fn read_entry_whole_at<R: Read + Seek>(reader: &mut R, cd: &CentralDir, e: &CdEntry, max: u64) -> Result<Vec<u8>, ()> {
+    if e.uncomp_size as u64 > max {
+        return Err(());
+    }
+    let buf = read_entry_limited(reader, cd, e, max + 1)?;
+    if buf.len() as u64 > max { Err(()) } else { Ok(buf) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Cursor, Write};
+
+    #[test]
+    fn whole_read_rejects_entries_over_the_limit() {
+        let body = vec![7u8; 10_000];
+        for method in [stored(), deflated()] {
+            let bytes = build(&[("a.png", &body, method)], "");
+            let mut r = Cursor::new(&bytes);
+            let cd = read_central_dir(&mut r).unwrap();
+            assert_eq!(read_entry_whole_at(&mut r, &cd, &cd.entries[0], 10_000).unwrap(), body);
+            assert!(read_entry_whole_at(&mut r, &cd, &cd.entries[0], 9_999).is_err());
+            // 書庫に書かれたサイズが小さく偽装されていても、実際に読んだ量で止まる。
+            let mut cd = cd;
+            cd.entries[0].uncomp_size = 1;
+            assert!(read_entry_whole_at(&mut r, &cd, &cd.entries[0], 9_999).is_err());
+        }
+    }
 
     fn build(files: &[(&str, &[u8], ::zip::CompressionMethod)], comment: &str) -> Vec<u8> {
         let mut buf = Vec::new();

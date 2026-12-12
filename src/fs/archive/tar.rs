@@ -84,8 +84,9 @@ pub(crate) fn sum_image_entry_sizes_tar(path: &Path) -> u64 {
         .filter(|e| {
             !e.header().entry_type().is_dir() && is_image_entry_raw(&e.path_bytes())
         })
-        .map(|e| e.header().size().unwrap_or(0))
-        .sum()
+        .map(|e| e.size())
+        // 偽装された巨大なサイズで桁があふれて、小さい合計に化けないようにする。
+        .fold(0, u64::saturating_add)
 }
 
 /// tar(raw/gzip)を開き、画像エントリを一括展開して `entry_name -> 生バイト列` の対応表を返す。
@@ -106,8 +107,8 @@ pub fn extract_all_images_tar<R: Read>(source: R) -> HashMap<String, Vec<u8>> {
             continue;
         }
         let name = String::from_utf8_lossy(&name_bytes).into_owned();
-        let mut buf = Vec::with_capacity(entry.header().size().unwrap_or(0) as usize);
-        if entry.read_to_end(&mut buf).is_ok() {
+        let declared = entry.size();
+        if let Some(buf) = super::read_entry_capped(&mut entry, declared) {
             out.insert(name, buf);
         }
     }
@@ -159,8 +160,8 @@ pub(crate) fn load_first_image_tar(path: &Path) -> Option<image::DynamicImage> {
         if !is_image_entry_raw(&name_bytes) {
             continue;
         }
-        let mut buf = Vec::with_capacity(entry.header().size().unwrap_or(0) as usize);
-        if entry.read_to_end(&mut buf).is_ok() {
+        let declared = entry.size();
+        if let Some(buf) = super::read_entry_capped(&mut entry, declared) {
             if let Some(img) = decode_image(&buf) {
                 return Some(img);
             }
@@ -281,6 +282,41 @@ mod tests {
         );
         std::fs::write(&path, compressed).unwrap();
         path
+    }
+
+    /// ヘッダに書かれたサイズだけが巨大で、中身がほとんど無い tar。
+    fn build_forged_tar(sizes: &[u64]) -> std::path::PathBuf {
+        let path = temp_path("tar");
+        let mut out = Vec::new();
+        for (i, size) in sizes.iter().enumerate() {
+            let mut header = tar::Header::new_gnu();
+            header.set_path(format!("page{i}.png")).unwrap();
+            header.set_size(*size);
+            header.set_cksum();
+            out.extend_from_slice(header.as_bytes());
+        }
+        out.extend_from_slice(&[0; 1024]);
+        std::fs::write(&path, out).unwrap();
+        path
+    }
+
+    #[test]
+    fn forged_sizes_do_not_allocate_memory() {
+        // 以前は自称サイズのままメモリを確保しようとして、プロセスごと異常終了していた。
+        for size in [1 << 45, 1 << 62, super::super::MAX_ENTRY_BYTES + 1, super::super::MAX_ENTRY_BYTES] {
+            let path = build_forged_tar(&[size]);
+            assert!(load_first_image_tar(&path).is_none());
+            // 途中で切れた tar なので短い中身が返ることはあるが、実際にある分（末尾の1024バイト）しか持たない。
+            let held = |m: std::collections::HashMap<String, Vec<u8>>| m.values().map(Vec::len).sum::<usize>();
+            assert!(held(extract_all_images_tar_path(&path)) <= 1024);
+            assert!(super::super::meta::read_solid_bundle(&path).is_none_or(|(_, m)| held(m) <= 1024));
+            assert_eq!(sum_image_entry_sizes_tar(&path), size);
+            std::fs::remove_file(&path).unwrap();
+        }
+        // 合計が桁あふれして、予算内に見えることもない。
+        let path = build_forged_tar(&[u64::MAX - 1023]);
+        assert!(sum_image_entry_sizes_tar(&path) > 1 << 40);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

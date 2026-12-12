@@ -280,7 +280,7 @@ impl FastZip {
             let body = zip_cd::read_entry_limited(&mut self.file, &self.cd, e, limit as u64).ok()?;
             return Some((super::text_page::wrap_entry(body, page, declared_larger), display_name));
         }
-        let buf = zip_cd::read_entry_limited(&mut self.file, &self.cd, e, u64::MAX).ok()?;
+        let buf = zip_cd::read_entry_whole(&mut self.file, &self.cd, e).ok()?;
         Some((buf, display_name))
     }
 }
@@ -301,9 +301,8 @@ pub fn load_bytes_from_archive<R: Read + Seek>(
         return Some((super::text_page::wrap_entry(body, page, declared_larger), display_name));
     }
     let mut entry = archive.by_name(entry_name).ok()?;
-    // 宣言サイズは信用しない（上限クランプ）。事前確保は再確保コピーを避けるためだけ。
-    let mut buf = Vec::with_capacity(entry.size().min(super::zip_cd::PREALLOC_CAP) as usize);
-    entry.read_to_end(&mut buf).ok()?;
+    let declared = entry.size();
+    let buf = super::read_entry_capped(&mut entry, declared)?;
     let display_name = decode_zip_name(entry.name_raw());
     Some((buf, display_name))
 }
@@ -414,9 +413,8 @@ pub(crate) fn load_first_image_sequential(path: &Path) -> Option<image::DynamicI
             // DEFLATE + 画像エントリなら末尾シークなしでストリーム展開して返す。
             // DeflateDecoder は DEFLATE 終端ビットで自動停止するため comp_size 不要。
             if method == METHOD_DEFLATE && is_image_entry_raw(&fname) {
-                let mut raw = Vec::new();
-                let mut dec = flate2::read::DeflateDecoder::new(&mut f);
-                if dec.read_to_end(&mut raw).is_ok() {
+                // 展開後サイズはまだ分からない（データの後ろに書かれている）ので 0 を渡す。
+                if let Some(raw) = super::read_entry_capped(flate2::read::DeflateDecoder::new(&mut f), 0) {
                     if let Some(img) = decode_image(&raw) {
                         return Some(img);
                     }
@@ -427,9 +425,11 @@ pub(crate) fn load_first_image_sequential(path: &Path) -> Option<image::DynamicI
         }
 
         if is_image_entry_raw(&fname) && comp_size > 0 {
-            let mut comp = vec![0u8; comp_size as usize];
-            f.read_exact(&mut comp).ok()?;
-            let raw = decompress_entry(method, &comp)?;
+            let comp = super::read_entry_capped((&mut f).take(comp_size as u64), comp_size as u64)?;
+            if comp.len() != comp_size as usize {
+                return None;
+            }
+            let raw = decompress_entry(method, comp)?;
             if let Some(img) = decode_image(&raw) {
                 return Some(img);
             }
@@ -441,16 +441,10 @@ pub(crate) fn load_first_image_sequential(path: &Path) -> Option<image::DynamicI
     }
 }
 
-fn decompress_entry(method: u16, data: &[u8]) -> Option<Vec<u8>> {
+fn decompress_entry(method: u16, data: Vec<u8>) -> Option<Vec<u8>> {
     match method {
-        0 => Some(data.to_vec()),
-        8 => {
-            use flate2::read::DeflateDecoder;
-            let mut dec = DeflateDecoder::new(data);
-            let mut out = Vec::new();
-            dec.read_to_end(&mut out).ok()?;
-            Some(out)
-        }
+        0 => Some(data),
+        8 => super::read_entry_capped(flate2::read::DeflateDecoder::new(data.as_slice()), 0),
         _ => None,
     }
 }
@@ -481,7 +475,7 @@ pub(crate) fn load_first_image_fast(path: &Path) -> Option<Option<image::Dynamic
             continue;
         }
         // 読めない・デコードできないエントリは、次へ（従来経路と同じ）。
-        let Ok(buf) = zip_cd::read_entry_limited(&mut file, &cd, e, u64::MAX) else { continue };
+        let Ok(buf) = zip_cd::read_entry_whole(&mut file, &cd, e) else { continue };
         if let Some(img) = decode_image(&buf) {
             return Some(Some(img));
         }
@@ -516,10 +510,8 @@ pub(crate) fn load_first_image_via_archive(path: &Path) -> Option<image::Dynamic
         if !is_image_entry_raw(&raw) {
             continue;
         }
-        let mut buf = Vec::new();
-        if entry.read_to_end(&mut buf).is_err() {
-            continue;
-        }
+        let declared = entry.size();
+        let Some(buf) = super::read_entry_capped(&mut entry, declared) else { continue };
         if let Some(img) = decode_image(&buf) {
             return Some(img);
         }
