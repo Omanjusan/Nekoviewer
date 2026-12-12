@@ -508,6 +508,23 @@ pub(crate) fn rasterize_page(page: &hayro::hayro_syntax::page::Page<'_>, target:
     render_page(page, target, fit).map(PageRaster::Rendered)
 }
 
+/// サムネイル元画像の長辺の上限（px）。サムネは最大でも見開き表紙の片側切り出し（長辺768）程度なので、
+/// これを超えて描く意味がない。原寸（2倍）基準で、箱は上限としてだけ使う。
+const THUMB_SOURCE_EDGE: u32 = 1024;
+
+/// サムネイル用に1ページ目を画像にする（高速経路→描画経路）。開けない・描けない場合は None。
+pub(crate) fn load_first_page_image(path: &Path) -> Option<image::DynamicImage> {
+    let t = std::time::Instant::now();
+    let (_, pdf) = open_pdf_path(path).ok()?;
+    let page = pdf.pages().first()?;
+    let img = match rasterize_page(page, Some((THUMB_SOURCE_EDGE, THUMB_SOURCE_EDGE)), false)? {
+        PageRaster::Fast(img) => img,
+        PageRaster::Rendered(rgba) => image::DynamicImage::ImageRgba8(rgba),
+    };
+    crate::log_perf!("[perf/thumb] PDF 1ページ目 {}x{} {:.1}ms", img.width(), img.height(), t.elapsed().as_secs_f64() * 1000.0);
+    Some(img)
+}
+
 // ---------------------------------------------------------------------------
 // バイト列の共有: FileCache に載らない大きなPDFでも、ワーカースレッドごとに丸ごと読まない
 // ---------------------------------------------------------------------------
@@ -998,5 +1015,40 @@ mod tests {
             img.save(std::path::Path::new(&dir).join("ja_cid_with_system_font.png")).unwrap();
             plain.save(std::path::Path::new(&dir).join("ja_cid_default.png")).unwrap();
         }
+    }
+
+    // --- サムネイル・フィンガープリント ---
+
+    #[test]
+    fn thumbnail_uses_first_page_via_fast_path_or_render() {
+        // 1ページ目が全面JPEG → 高速経路（JPEGの寸法そのまま）。
+        let jpeg = test_pdf::jpeg_bytes(40, 60);
+        let img_pdf = write_temp("thumb_img.pdf", &test_pdf::image_page(
+            "/Width 40 /Height 60 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+            &jpeg, FULL, (200, 300), ""));
+        let t = super::super::load_first_image(&img_pdf).expect("サムネ元が取れる");
+        assert_eq!((t.width(), t.height()), (40, 60));
+        // ベクター → 描画。原寸(2倍)基準で長辺 THUMB_SOURCE_EDGE まで。
+        let vec_small = write_temp("thumb_vec_small.pdf", &test_pdf::vector_pages(3, 200, 300));
+        let t = super::super::load_first_image(&vec_small).unwrap();
+        assert_eq!((t.width(), t.height()), (400, 600));
+        let vec_a4 = write_temp("thumb_vec_a4.pdf", &test_pdf::vector_pages(1, 595, 842));
+        let t = super::super::load_first_image(&vec_a4).unwrap();
+        assert_eq!(t.height(), THUMB_SOURCE_EDGE);
+        // 壊れた・暗号化PDFはサムネなし。
+        let broken = write_temp("thumb_broken.pdf", b"%PDF-1.7 broken");
+        assert!(super::super::load_first_image(&broken).is_none());
+        assert!(super::super::load_first_image(&fixture("enc_user.pdf")).is_none());
+    }
+
+    #[test]
+    fn fingerprint_works_for_pdf_unchanged() {
+        // FP は形式に依存しない（サイズ＋5か所の窓のSHA-256）。PDFでもそのまま使え、中身が変われば変わる。
+        let a = write_temp("fp_a.pdf", &test_pdf::vector_pages(2, 200, 300));
+        let b = write_temp("fp_b.pdf", &test_pdf::vector_pages(2, 200, 300));
+        let c = write_temp("fp_c.pdf", &test_pdf::vector_pages(3, 200, 300));
+        let fa = crate::file_identity::compute_fp(&a).unwrap().unwrap();
+        assert_eq!(fa, crate::file_identity::compute_fp(&b).unwrap().unwrap(), "同じ内容は同じFP（パスに依らない）");
+        assert_ne!(fa, crate::file_identity::compute_fp(&c).unwrap().unwrap(), "内容が違えば別FP");
     }
 }

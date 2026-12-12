@@ -266,8 +266,8 @@ pub fn load_first_image(path: &Path) -> Option<image::DynamicImage> {
         ArchiveFormat::SevenZ => sevenz::load_first_image_7z(path),
         #[cfg(feature = "fmt-tar")]
         ArchiveFormat::Tar => tar::load_first_image_tar(path),
-        // サムネイル（1ページ目）は描画経路の実装後に対応する。
-        ArchiveFormat::Pdf => None,
+        // サムネイルは1ページ目（高速経路→描画経路）。
+        ArchiveFormat::Pdf => pdf::load_first_page_image(path),
         ArchiveFormat::Zip => {
             // 計測: 順読み（先頭から読む。シーク少なめ）で取れたか、失敗して ZipArchive 経由に落ちたか。
             let t = std::time::Instant::now();
