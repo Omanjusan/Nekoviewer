@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub mod decode;
+pub(crate) mod decode_guard;
 pub mod detect;
 mod folder;
 pub mod meta;

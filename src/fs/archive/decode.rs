@@ -1,6 +1,8 @@
 //! フォーマット非依存の画像バイト処理。
 //! シグネチャ判定・静止画/アニメーションのデコードとデコード後サイズ見積もりを担う。
 
+use super::decode_guard;
+
 /// バイト列から静止画をデコードする（内部ラッパ）。サムネイル生成専用の経路のため、
 /// 項目(D)のExif Orientation ON/OFF設定に関わらず常時Orientationを適用する
 /// （サムネイルはビューアーの設定と独立、常にEXIF自動回転ON固定）。
@@ -76,6 +78,7 @@ pub fn decode_image_bytes(buf: &[u8], exif_enabled: bool) -> Option<image::Dynam
         // このパスは常に単一の静的画像を返す（アニメ再生自体は別経路のRingAnimationが担う）
         // ため、どちらの分岐で取れたフレームに対してもExif Orientationを適用してよい。
         let orientation = if exif_enabled { webp_exif_orientation(buf) } else { image::metadata::Orientation::NoTransforms };
+        let _permit = decode_guard::admit_webp(buf)?;
         // 静止画デコードを先に試みる
         if let Some(mut img) = webp::Decoder::new(buf).decode().map(|w| w.to_image()) {
             img.apply_orientation(orientation);
@@ -137,7 +140,13 @@ fn decode_native_with_orientation(buf: &[u8], exif_enabled: bool) -> Option<imag
     let reader = image::ImageReader::new(std::io::Cursor::new(buf))
         .with_guessed_format()
         .ok()?;
+    let format = reader.format();
     let decoder = reader.into_decoder().ok()?;
+    let (dims, bytes) = {
+        use image::ImageDecoder;
+        (decoder.dimensions(), decoder.total_bytes())
+    };
+    let _permit = decode_guard::admit_native(buf, format, dims, bytes)?;
     let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
     img.apply_orientation(orientation);
     Some(img)
@@ -227,6 +236,7 @@ fn decode_avif(buf: &[u8], exif_enabled: bool) -> Option<image::DynamicImage> {
         if avifDecoderParse(decoder) != AVIF_RESULT_OK {
             return None;
         }
+        let _permit = decode_guard::admit_avif((*(*decoder).image).width, (*(*decoder).image).height)?;
         if avifDecoderNextImage(decoder) != AVIF_RESULT_OK {
             return None;
         }
@@ -335,6 +345,8 @@ pub fn estimate_anim_sample_bytes(buf: &[u8], ext: &str, budget_bytes: usize, ri
             // 静止画WebPはAnimDecoderがデコード失敗またはhas_animation()==falseを返すことが
             // あり、budget_bytes超過とは無関係にNoneになりうる。先に静止画デコードを試して
             // 弾くことで、typicalな静止画WebPページの誤検知(OverBudget誤判定)を避ける。
+            // 大きすぎて展開しないものは、静止画として扱う（後段の静止画の展開でも同じ判断で止まる）。
+            let Some(_permit) = decode_guard::admit_webp(buf) else { return AnimSampleEstimate::NotAnimated };
             if webp::Decoder::new(buf).decode().is_some() {
                 return AnimSampleEstimate::NotAnimated;
             }

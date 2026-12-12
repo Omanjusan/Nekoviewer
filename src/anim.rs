@@ -62,6 +62,9 @@ pub struct SequentialAnimDecoder {
 
 impl SequentialAnimDecoder {
     pub fn new(format: AnimFormat, source: Arc<[u8]>) -> Option<Self> {
+        if !crate::fs::archive::decode_guard::anim_is_affordable(&source, format) {
+            return None;
+        }
         let kind = Self::build_kind(format, &source)?;
         Some(Self { kind, source, format })
     }
@@ -158,6 +161,10 @@ impl AvifSeqState {
                 return None;
             }
             if (*decoder).imageCount <= 1 {
+                avifDecoderDestroy(decoder);
+                return None;
+            }
+            if crate::fs::archive::decode_guard::admit_avif((*(*decoder).image).width, (*(*decoder).image).height).is_none() {
                 avifDecoderDestroy(decoder);
                 return None;
             }
