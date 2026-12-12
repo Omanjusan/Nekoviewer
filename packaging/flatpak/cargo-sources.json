@@ -4604,14 +4604,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/ruzstd/ruzstd-0.8.3.crate",
-        "sha256": "a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8",
-        "dest": "cargo/vendor/ruzstd-0.8.3"
+        "url": "https://static.crates.io/crates/ruzstd/ruzstd-0.9.1.crate",
+        "sha256": "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5",
+        "dest": "cargo/vendor/ruzstd-0.9.1"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8\", \"files\": {}}",
-        "dest": "cargo/vendor/ruzstd-0.8.3",
+        "contents": "{\"package\": \"69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5\", \"files\": {}}",
+        "dest": "cargo/vendor/ruzstd-0.9.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {

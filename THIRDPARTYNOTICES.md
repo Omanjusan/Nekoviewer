@@ -3959,7 +3959,7 @@ Crates and copyright notices:
   - Copyright (c) 2018 PistonDevelopers
 - [noop_proc_macro 0.3.0](https://github.com/lu-zero/noop_proc_macro)
   - Copyright (c) 2019 Luca Barbato
-- [ruzstd 0.8.3](https://github.com/KillingSpark/zstd-rs)
+- [ruzstd 0.9.1](https://github.com/KillingSpark/zstd-rs)
   - Copyright (c) 2019 Moritz Borcherding
 - [xcursor 0.3.10](https://github.com/esposm03/xcursor-rs)
   - Copyright (c) 2020 Samuele Esposito

@@ -319,6 +319,32 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    /// 60KBほどの1ブロックが数GBに膨らむ zstd（RUSTSEC-2026-0344。ruzstd 0.9.1 で修正）。古い版に戻すと、
+    /// 4GB近いメモリと10秒以上の時間を使う。
+    #[cfg(feature = "tar-zstd")]
+    #[test]
+    fn zstd_block_bomb_is_rejected() {
+        const SEQUENCES: usize = 30_000;
+        let block = |last: u32, kind: u32, len: usize| (last | kind << 1 | (len as u32) << 3).to_le_bytes()[..3].to_vec();
+        // 1バイトのリテラルと、「約13万バイトのコピー」の繰り返し。
+        let mut body = vec![0x09, 0x41, 0x80 + (SEQUENCES >> 8) as u8, SEQUENCES as u8, 0x54, 0, 0, 52];
+        body.resize(body.len() + SEQUENCES * 2, 0xFF);
+        body.push(0x01);
+        let mut zst = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x58];
+        zst.extend(block(0, 0, 16));
+        zst.extend_from_slice(b"001.png\0\0\0\0\0\0\0\0\0");
+        zst.extend(block(1, 2, body.len()));
+        zst.extend(body);
+
+        let mut decoder = ruzstd::decoding::StreamingDecoder::new(zst.as_slice()).unwrap();
+        let read = std::io::copy(&mut (&mut decoder).take(1 << 20), &mut std::io::sink());
+        assert!(read.is_err(), "ブロックの上限を超えるデータはエラーになる: {read:?}");
+        let path = temp_path("tar.zst");
+        std::fs::write(&path, zst).unwrap();
+        assert!(load_first_image_tar(&path).is_none());
+        std::fs::remove_file(&path).unwrap();
+    }
+
     #[test]
     fn tar_raw_list_and_extract() {
         let path = build_tar(&[(10, 10), (12, 12), (8, 8)], false);
