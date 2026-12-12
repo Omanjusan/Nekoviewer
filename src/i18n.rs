@@ -2928,27 +2928,27 @@ impl Lang {
     /// 詳細モード: ページ一覧を作れなかった（開けない・画像が無い）。
     pub fn detail_mode_pages_failed(self) -> &'static str {
         match self {
-            Lang::Japanese => "ページを読めない",
-            Lang::English  => "Could not read the pages",
-            Lang::Chinese  => "无法读取页面",
+            Lang::Japanese => "ページの読み込みに失敗しました",
+            Lang::English  => "Failed to load the pages",
+            Lang::Chinese  => "页面加载失败",
         }
     }
 
     /// 詳細モード: 7z・tar の画像の合計が予算を超えるので、ページを出さない。
     pub fn detail_mode_pages_too_large(self) -> &'static str {
         match self {
-            Lang::Japanese => "展開後のサイズが大きいため、ページを表示しない",
-            Lang::English  => "Pages are not shown because the extracted size is too large",
-            Lang::Chinese  => "解压后的大小过大，因此不显示页面",
+            Lang::Japanese => "展開後のサイズが大きすぎるため、ページを表示できません",
+            Lang::English  => "Cannot show the pages: the extracted size is too large",
+            Lang::Chinese  => "解压后的大小过大，无法显示页面",
         }
     }
 
     /// ビューアー: 読み込みに失敗したページの場所に出す。
     pub fn viewer_page_failed(self) -> &'static str {
         match self {
-            Lang::Japanese => "このページを読み込めない",
-            Lang::English  => "This page could not be loaded",
-            Lang::Chinese  => "无法加载此页面",
+            Lang::Japanese => "ページの読み込みに失敗しました",
+            Lang::English  => "Failed to load the page",
+            Lang::Chinese  => "页面加载失败",
         }
     }
 
