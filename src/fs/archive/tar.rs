@@ -309,7 +309,7 @@ mod tests {
             // 途中で切れた tar なので短い中身が返ることはあるが、実際にある分（末尾の1024バイト）しか持たない。
             let held = |m: std::collections::HashMap<String, Vec<u8>>| m.values().map(Vec::len).sum::<usize>();
             assert!(held(extract_all_images_tar_path(&path)) <= 1024);
-            assert!(super::super::meta::read_solid_bundle(&path).is_none_or(|(_, m)| held(m) <= 1024));
+            assert!(super::super::meta::read_solid_bundle(&path, u64::MAX).is_none_or(|(_, m)| m.is_none_or(|m| held(m) <= 1024)));
             assert_eq!(sum_image_entry_sizes_tar(&path), size);
             std::fs::remove_file(&path).unwrap();
         }

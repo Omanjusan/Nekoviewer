@@ -52,6 +52,8 @@ struct ArchivePages {
     solid: bool,
     /// 7z・tar の画像の表（選択中のアーカイブだけ持つ）。
     extracted: Option<ExtractedMap>,
+    /// 7z・tar の画像の合計が予算を超えるので、ページを出さない。
+    too_large: bool,
     /// 作れたサムネ（失敗は None）。キーは `original_index`。
     thumbs: HashMap<usize, Option<egui::TextureHandle>>,
     pending: HashSet<usize>,
@@ -147,7 +149,7 @@ impl DetailPages {
                 let _ = tx.send(ordered_pages(&p, sort));
                 ctx.request_repaint();
             });
-            ArchivePages { list: PageList::Loading(rx), solid, extracted: None, thumbs: HashMap::new(), pending: HashSet::new() }
+            ArchivePages { list: PageList::Loading(rx), solid, extracted: None, too_large: false, thumbs: HashMap::new(), pending: HashSet::new() }
         }).list
     }
 
@@ -156,6 +158,17 @@ impl DetailPages {
         if let Some(a) = self.archives.get_mut(path) {
             a.extracted = Some(map);
         }
+    }
+
+    /// 7z・tar の画像の合計が予算を超えていた（通し読みで分かったとき）。
+    pub(super) fn set_too_large(&mut self, path: &Path) {
+        if let Some(a) = self.archives.get_mut(path) {
+            a.too_large = true;
+        }
+    }
+
+    pub(super) fn is_too_large(&self, path: &Path) -> bool {
+        self.archives.get(path).is_some_and(|a| a.too_large)
     }
 
     /// 7z・tar で、画像の表を待っている（通し読みの途中）。
@@ -308,7 +321,8 @@ mod tests {
         let dir = fx::temp_dir("worker7z");
         let p = dir.join("t.7z");
         fx::make_7z(&p, &fx::sample_entries());
-        let (_, map) = crate::fs::archive::meta::read_solid_bundle(&p).unwrap();
+        let (_, map) = crate::fs::archive::meta::read_solid_bundle(&p, u64::MAX).unwrap();
+        let map = map.unwrap();
         std::fs::remove_file(&p).unwrap();
         let (tx, rx) = spawn_entry_thumb_worker(image::imageops::FilterType::Triangle, 1, egui::Context::default());
         tx.send(EntryThumbRequest {

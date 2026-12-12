@@ -2934,6 +2934,15 @@ impl Lang {
         }
     }
 
+    /// 詳細モード: 7z・tar の画像の合計が予算を超えるので、ページを出さない。
+    pub fn detail_mode_pages_too_large(self) -> &'static str {
+        match self {
+            Lang::Japanese => "展開後のサイズが大きいため、ページを表示しない",
+            Lang::English  => "Pages are not shown because the extracted size is too large",
+            Lang::Chinese  => "解压后的大小过大，因此不显示页面",
+        }
+    }
+
     /// 詳細モード: しおりのページの印。
     pub fn detail_mode_bookmark(self) -> &'static str {
         match self {

@@ -125,6 +125,8 @@ enum PagesView {
     Unsupported,
     Loading,
     Failed,
+    /// 7z・tar の画像の合計が、ファイルキャッシュの予算を超える。
+    TooLarge,
     Ready(std::sync::Arc<Vec<PageEntry>>),
 }
 
@@ -266,9 +268,11 @@ impl NekoviewApp {
         let source = detail_source(&path);
         let view = if source != DetailSource::None {
             let (saved, default) = self.archive_open_sort(&path);
+            let too_large = pages.is_too_large(&path);
             match pages.list(ui.ctx(), &path, saved.or(default), source == DetailSource::Solid) {
                 PageList::Loading(_) => PagesView::Loading,
                 PageList::Failed => PagesView::Failed,
+                PageList::Ready(_) if too_large => PagesView::TooLarge,
                 PageList::Ready(list) => PagesView::Ready(list.clone()),
             }
         } else {
@@ -451,6 +455,7 @@ impl NekoviewApp {
             PagesView::Loading => Some(t.detail_loading()),
             PagesView::Unsupported => Some(t.detail_mode_pages_unsupported()),
             PagesView::Failed => Some(t.detail_mode_pages_failed()),
+            PagesView::TooLarge => Some(t.detail_mode_pages_too_large()),
             PagesView::Ready(list) if list.is_empty() => Some(t.detail_mode_pages_failed()),
             PagesView::Ready(_) => None,
         }
@@ -739,10 +744,11 @@ impl NekoviewApp {
             let (tx, rx) = mpsc::channel();
             let p = path.to_path_buf();
             let source = m.source;
+            let image_budget = self.file_cache.max_bytes() as u64;
             let ctx = ctx.clone();
             std::thread::spawn(move || {
                 let got = match source {
-                    DetailSource::Solid => read_solid(&p).map(|(b, map)| (LoadedMeta::from_bundle(b), map)),
+                    DetailSource::Solid => read_solid(&p, image_budget).map(|(b, map)| (LoadedMeta::from_bundle(b), map)),
                     // PDFは文書情報（Info辞書）だけ。開けない（暗号化・壊れている）なら「読めない」。
                     DetailSource::Pdf => crate::fs::archive::pdf::read_info(&p).ok().map(|i| (LoadedMeta::from_pdf(i), None)),
                     _ => meta::read_zip_bundle(&p).map(|b| (LoadedMeta::from_bundle(b), None)),
@@ -760,17 +766,24 @@ impl NekoviewApp {
         };
         let Some(got) = got else { return };
         m.rx = None;
+        let solid = m.source == DetailSource::Solid;
         let mut extracted = None;
+        let mut too_large = false;
         m.state = match got {
             Some((loaded, map)) => {
+                too_large = solid && map.is_none();
                 extracted = map;
                 MetaState::Loaded(Box::new(loaded))
             }
             None => MetaState::Unreadable,
         };
         // 7z・tar は、同じ通し読みで作った画像の表を内部サムネ・大きい画像にも渡す（ワーカーが展開し直さない）。
-        if let (Some(map), Some(pages)) = (extracted, self.detail_mode.pages.as_mut()) {
-            pages.set_extracted(path, map);
+        if let Some(pages) = self.detail_mode.pages.as_mut() {
+            if let Some(map) = extracted {
+                pages.set_extracted(path, map);
+            } else if too_large {
+                pages.set_too_large(path);
+            }
         }
     }
 
@@ -910,14 +923,15 @@ pub(super) struct MetaLoad {
 }
 
 /// 7z・tar を通し読みして、詳細と画像の表を返す（別スレッドで呼ぶ）。7z・tar の機能を外したビルドでは None。
-fn read_solid(path: &std::path::Path) -> Option<(ZipBundle, Option<detail_pages::ExtractedMap>)> {
+/// 画像の合計が `image_budget` を超えるものは、画像の表が None（詳細だけ）。
+fn read_solid(path: &std::path::Path, image_budget: u64) -> Option<(ZipBundle, Option<detail_pages::ExtractedMap>)> {
     #[cfg(any(feature = "fmt-7z", feature = "fmt-tar"))]
     {
-        meta::read_solid_bundle(path).map(|(b, map)| (b, Some(std::sync::Arc::new(map))))
+        meta::read_solid_bundle(path, image_budget).map(|(b, map)| (b, map.map(std::sync::Arc::new)))
     }
     #[cfg(not(any(feature = "fmt-7z", feature = "fmt-tar")))]
     {
-        let _ = path;
+        let _ = (path, image_budget);
         None
     }
 }

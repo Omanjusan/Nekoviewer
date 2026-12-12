@@ -615,21 +615,31 @@ fn is_detail_candidate_name(name: &str) -> bool {
 /// 7z・tar（ソリッド扱い）を1回だけ通し読みして、詳細（zip と同じ `ZipBundle`。zipコメントは無い）と、
 /// 画像の表を同時に返す。7z はエントリを1件だけ取り出すとブロックの先頭からの再展開になるので、
 /// 詳細モードではページのサムネもメタもこの1回で拾う。開けなければ None。
+/// 画像の合計が `image_budget` バイトを超えたら、画像の表は捨てて None にし、詳細だけを読み続ける（実際に展開した量で数えるので、
+/// 書庫に書かれたサイズの偽装に影響されない。先に合計を調べると、圧縮された tar を2回読むことになる）。
 /// 詳細の候補は1件 `META_JSON_LIMIT` までだけ持ち（宣言サイズは信用しない）、分類と組み立ては zip と共通（`plan_entries`・`assemble_bundle`）。
 #[cfg(any(feature = "fmt-7z", feature = "fmt-tar"))]
-pub fn read_solid_bundle(path: &Path) -> Option<(ZipBundle, ExtractedImages)> {
+pub fn read_solid_bundle(path: &Path, image_budget: u64) -> Option<(ZipBundle, Option<ExtractedImages>)> {
     use std::io::Read;
     let mut names: Vec<String> = Vec::new();
     let mut candidates: std::collections::HashMap<usize, Vec<u8>> = std::collections::HashMap::new();
-    let mut images = ExtractedImages::new();
+    let mut images = Some(ExtractedImages::new());
+    let mut image_bytes = 0u64;
     let opened = {
         let mut push = |name: &str, r: &mut dyn Read| {
             let i = names.len();
             names.push(name.to_owned());
             if super::detect::is_image_entry_raw(name.as_bytes()) {
                 // 書庫に書かれたサイズはここでは分からないので 0 を渡す（実際に読んだ量で上限を確かめる）。
-                if let Some(buf) = super::read_entry_capped(&mut *r, 0) {
-                    images.insert(name.to_owned(), buf);
+                if let Some(map) = &mut images
+                    && let Some(buf) = super::read_entry_capped(&mut *r, 0)
+                {
+                    image_bytes += buf.len() as u64;
+                    if image_bytes > image_budget {
+                        images = None;
+                    } else {
+                        map.insert(name.to_owned(), buf);
+                    }
                 }
                 // 上限を超えて途中でやめたときも、ソリッドのストリームの位置を合わせる。
                 let _ = std::io::copy(r, &mut std::io::sink());
@@ -725,11 +735,22 @@ mod tests {
     /// 7z・tar の通し読み: 画像の表（3枚）と、ComicInfo・meta.json・info.txt の詳細が同時に取れる。
     #[cfg(any(feature = "fmt-7z", feature = "fmt-tar"))]
     fn check_solid_bundle(path: &Path) {
-        let (b, images) = read_solid_bundle(path).expect("opens");
+        let (b, images) = read_solid_bundle(path, u64::MAX).expect("opens");
+        let images = images.expect("予算内");
         assert_eq!(images.len(), 3);
         assert!(images.contains_key("book/a.png") && images.contains_key("book/c.png"));
         assert_eq!(b.image_count, 3);
         assert_eq!(b.detail.comic_info.as_ref().and_then(|c| c.get("Title")), Some("Solid Title"));
+
+        // 画像の合計がちょうど予算までなら持つ。1バイトでも超えたら画像だけ捨て、詳細は同じように取れる。
+        let total: u64 = images.values().map(|v| v.len() as u64).sum();
+        assert_eq!(read_solid_bundle(path, total).unwrap().1.unwrap().len(), 3);
+        for budget in [total - 1, 0] {
+            let (over, none) = read_solid_bundle(path, budget).expect("opens");
+            assert!(none.is_none());
+            assert_eq!(over.image_count, 3);
+            assert_eq!(over.detail, b.detail);
+        }
         assert!(b.detail.meta_json.as_deref().is_some_and(|j| j.contains("JP Title")));
         assert_eq!(b.detail.info_rating, Some(450));
         // info.txt は付属テキストとしても拾う（zip と同じ）
@@ -767,13 +788,13 @@ mod tests {
         // zip（とみなされるもの）は対象外
         let z = dir.join("x.zip");
         std::fs::write(&z, b"not an archive").unwrap();
-        assert!(read_solid_bundle(&z).is_none());
+        assert!(read_solid_bundle(&z, u64::MAX).is_none());
         // 署名だけ7zの壊れたファイル: 開けないか、開けても画像は無い
         #[cfg(feature = "fmt-7z")]
         {
             let p = dir.join("broken.7z");
             std::fs::write(&p, [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0, 4, 1, 2, 3]).unwrap();
-            assert!(read_solid_bundle(&p).is_none_or(|(_, m)| m.is_empty()));
+            assert!(read_solid_bundle(&p, u64::MAX).is_none_or(|(_, m)| m.is_none_or(|m| m.is_empty())));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
