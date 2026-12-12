@@ -22,7 +22,7 @@ const ESTIMATE_SCALE: f32 = 2.0;
 
 /// PDFのバイト列を hayro に渡すための薄い包み。`PdfData` は `Arc<T>`（T は Sized）からしか作れないので、
 /// FileCache と共有している `Arc<[u8]>` をこの型に包んでコピーなしで渡す。
-struct SharedBytes(Arc<[u8]>);
+pub(crate) struct SharedBytes(Arc<[u8]>);
 
 impl AsRef<[u8]> for SharedBytes {
     fn as_ref(&self) -> &[u8] {
@@ -41,7 +41,12 @@ pub enum PdfOpenError {
 
 /// 共有バイト列からPDFを開く。
 pub(crate) fn open_pdf(bytes: Arc<[u8]>) -> Result<Pdf, PdfOpenError> {
-    let data: PdfData = Arc::new(SharedBytes(bytes)).into();
+    open_shared(Arc::new(SharedBytes(bytes)))
+}
+
+/// `read_shared` で読んだバイト列からPDFを開く。開いた文書が `SharedBytes` を保持する。
+pub(crate) fn open_shared(bytes: Arc<SharedBytes>) -> Result<Pdf, PdfOpenError> {
+    let data: PdfData = bytes.into();
     match Pdf::new(data) {
         Ok(pdf) => Ok(pdf),
         Err(LoadPdfError::Decryption(_)) => Err(PdfOpenError::Encrypted),
@@ -52,8 +57,8 @@ pub(crate) fn open_pdf(bytes: Arc<[u8]>) -> Result<Pdf, PdfOpenError> {
 /// ファイルを読んでPDFを開く。読めない場合も `Invalid`。
 fn open_pdf_path(path: &Path) -> Result<(Arc<[u8]>, Pdf), PdfOpenError> {
     let bytes = read_shared(path).ok_or(PdfOpenError::Invalid)?;
-    let pdf = open_pdf(bytes.clone())?;
-    Ok((bytes, pdf))
+    let pdf = open_shared(bytes.clone())?;
+    Ok((bytes.0.clone(), pdf))
 }
 
 /// 開けなかったPDFの理由を調べ直す（一覧が空だったときのトースト用。失敗時だけ呼ぶので読み直しは許容）。
@@ -657,12 +662,14 @@ struct SharedFile {
     path: std::path::PathBuf,
     len: u64,
     mtime: Option<std::time::SystemTime>,
-    bytes: std::sync::Weak<[u8]>,
+    /// `Weak<[u8]>` にしてはいけない。`Arc<[u8]>` は本体と参照数が1つの確保なので、弱参照が残っている間は
+    /// ファイル全体のメモリが解放されない。小さい `SharedBytes` への弱参照なら、残るのはその殻だけで済む。
+    bytes: std::sync::Weak<SharedBytes>,
 }
 
 /// PDFのバイト列を読む。直前に読んだ同じファイル（サイズ・更新日時が同じ）が誰かに保持されていれば、
-/// それを共有する。保持者（ワーカーの開いた文書・FileCache）がいなくなれば自然に解放される（弱参照）。
-pub(crate) fn read_shared(path: &Path) -> Option<Arc<[u8]>> {
+/// それを共有する。保持者（ワーカーの開いた文書）がいなくなれば解放される。
+pub(crate) fn read_shared(path: &Path) -> Option<Arc<SharedBytes>> {
     use std::sync::Mutex;
     static LAST: Mutex<Option<SharedFile>> = Mutex::new(None);
     let meta = std::fs::metadata(path).ok()?;
@@ -675,7 +682,7 @@ pub(crate) fn read_shared(path: &Path) -> Option<Arc<[u8]>> {
             }
         }
     }
-    let bytes: Arc<[u8]> = std::fs::read(path).ok()?.into();
+    let bytes = Arc::new(SharedBytes(std::fs::read(path).ok()?.into()));
     *LAST.lock().unwrap() = Some(SharedFile { path: path.to_path_buf(), len, mtime, bytes: Arc::downgrade(&bytes) });
     Some(bytes)
 }
@@ -991,17 +998,48 @@ mod tests {
         assert!(crate::cache::decode_full_res_static_page(&path, "1", image::imageops::FilterType::Triangle, 64 << 20, (2, 8), 64 << 20, true).is_none(), "範囲外のページ");
     }
 
-    /// 手元のPDFの各ページが高速経路に乗るかを調べる（`NEKO_PDF_PROBE=/path/a.pdf cargo test pdf_probe -- --ignored --nocapture`）。
+    /// 手元のPDFの時間を測る（開発用。release で動かす）。
+    /// `NEKO_PDF_PROBE=/path/a.pdf cargo test --release pdf_probe -- --ignored --nocapture`
+    /// 枠は `NEKO_PDF_PROBE_TARGET=2560x1440`（既定）、ページ数の上限は `NEKO_PDF_PROBE_PAGES`（既定30）。
+    /// 「表示まで」は、ワーカーがする仕事（取り出し・デコードか描画。縮小は含まない）。「描画(共有)」は、hayro の
+    /// グリフ等のキャッシュをページ間で使い回した場合（今の実装はページごとに作り直す。比較用）。
     #[test]
     #[ignore]
     fn pdf_probe() {
         let Ok(path) = std::env::var("NEKO_PDF_PROBE") else { return };
+        let target = std::env::var("NEKO_PDF_PROBE_TARGET").ok()
+            .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+            .unwrap_or((2560u32, 1440u32));
+        let limit = std::env::var("NEKO_PDF_PROBE_PAGES").ok().and_then(|v| v.parse().ok()).unwrap_or(30usize);
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
         let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
+        let t = std::time::Instant::now();
         let pdf = open_pdf(bytes).expect("開ける");
-        for (i, page) in pdf.pages().iter().enumerate() {
+        let pages = pdf.pages();
+        println!("開く={:.2}ms ページ数={} 枠={target:?}", ms(t), pages.len());
+        let settings = interpreter_settings();
+        let shared = hayro::RenderCache::new();
+        let (mut fast, mut render, mut render_shared) = (Vec::new(), Vec::new(), Vec::new());
+        for page in pages.iter().take(limit) {
             let t = std::time::Instant::now();
-            let r = decode_fast_page(page);
-            println!("p{} 高速経路={} {:?} {:.1}ms", i + 1, r.is_some(), r.map(|im| (im.width(), im.height())), t.elapsed().as_secs_f64() * 1000.0);
+            match rasterize_page(page, Some(target), true).expect("ページが取れる") {
+                PageRaster::Fast(_) => {
+                    fast.push(ms(t));
+                    continue;
+                }
+                PageRaster::Rendered(_) => render.push(ms(t)),
+            }
+            let scale = render_scale(page.render_dimensions(), Some(target), true, max_pixels());
+            let t = std::time::Instant::now();
+            let _ = hayro::render(page, &shared, &settings, &hayro::RenderSettings::default(),
+                &hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: hayro::vello_cpu::color::palette::css::WHITE });
+            render_shared.push(ms(t));
+        }
+        for (label, mut v) in [("高速経路", fast), ("描画", render), ("描画(共有)", render_shared)] {
+            if v.is_empty() { continue; }
+            let first = v[0];
+            v.sort_by(f64::total_cmp);
+            println!("{label}: {}ページ 1枚目={first:.1}ms 中央={:.1}ms 最大={:.1}ms", v.len(), v[v.len() / 2], v[v.len() - 1]);
         }
     }
 
@@ -1094,6 +1132,12 @@ mod tests {
         let a = read_shared(&path).unwrap();
         let b = read_shared(&path).unwrap();
         assert!(Arc::ptr_eq(&a, &b), "保持者がいる間は同じバイト列を共有");
+        // 使い終わったら本体を手放す（控えの弱参照がファイル全体のメモリを引き止めない）。
+        let body = a.0.clone();
+        let shell = Arc::downgrade(&a);
+        drop((a, b));
+        assert!(shell.upgrade().is_none());
+        assert_eq!((Arc::strong_count(&body), Arc::weak_count(&body)), (1, 0), "本体への参照が残っていない");
     }
 
     /// 黒っぽい画素（文字が描かれた印）の数。
@@ -1220,5 +1264,26 @@ mod tests {
         // Info辞書なし・暗号化
         assert!(read_info(&write_temp("noinfo.pdf", &test_pdf::vector_pages(1, 100, 100))).unwrap().fields.is_empty());
         assert_eq!(read_info(&fixture("enc_user.pdf")), Err(PdfOpenError::Encrypted));
+    }
+
+    /// フォントを埋め込んだ日本語PDF（pango/cairo で作成。Noto Sans CJK JP のサブセット）。
+    /// システムのフォントに頼らず描けることを、代替なしの既定設定で確かめる。
+    #[test]
+    fn renders_embedded_japanese_font_without_system_font() {
+        let bytes: Arc<[u8]> = std::fs::read(fixture("ja_embedded.pdf")).unwrap().into();
+        let pdf = open_pdf(bytes).unwrap();
+        let page = &pdf.pages()[0];
+        let cache = hayro::RenderCache::new();
+        let scale = render_scale(page.render_dimensions(), None, false, max_pixels());
+        let px = hayro::render(page, &cache, &hayro::hayro_interpret::InterpreterSettings::default(), &hayro::RenderSettings::default(),
+            &hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: hayro::vello_cpu::color::palette::css::WHITE });
+        let (w, h) = (px.width() as u32, px.height() as u32);
+        let plain = image::RgbaImage::from_raw(w, h, px.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied)).unwrap();
+        let ours = render_page(page, None, false).unwrap();
+        assert!(dark_pixels(&plain) > 1000, "埋め込みフォントで描けている（黒画素 {}）", dark_pixels(&plain));
+        assert!(ours == plain, "埋め込みがあれば、代替フォントの設定は結果に影響しない");
+        if let Ok(dir) = std::env::var("NEKO_PDF_DUMP") {
+            ours.save(std::path::Path::new(&dir).join("ja_embedded.png")).unwrap();
+        }
     }
 }

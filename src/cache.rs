@@ -159,7 +159,7 @@ fn open_archive_from_disk(path: &std::path::Path) -> Option<OpenArchive> {
         crate::fs::archive::ArchiveFormat::Pdf => {
             // 同じPDFを複数のワーカーが開いても、バイト列は1つを共有する（FileCache に載らない大きなPDF向け）。
             let bytes = crate::fs::archive::pdf::read_shared(path)?;
-            crate::fs::archive::pdf::open_pdf(bytes).ok().map(OpenArchive::Pdf)
+            crate::fs::archive::pdf::open_shared(bytes).ok().map(OpenArchive::Pdf)
         }
         crate::fs::archive::ArchiveFormat::Zip => crate::fs::archive::FastZip::open(path)
             .map(OpenArchive::Fast)
@@ -3562,6 +3562,71 @@ mod ring_integration_tests {
         );
 
         assert_eq!(cache.total_bytes(), 3 * 3 * 4);
+    }
+
+    /// 開発用: 多ページPDFを先頭から最後まで送り、待ち時間とメモリ（RSS）を測る。実アプリの画面は通さず、
+    /// ワーカー・ページキャッシュ・先読み幅・予算・既定スレッド数だけを本番と同じにしたもの（GPU・egui の分は含まない）。
+    /// `NEKO_PDF_PAGING=/path/a.pdf cargo test --release pdf_paging_probe -- --ignored --nocapture`
+    /// `NEKO_PDF_PAGING_DISK=1` で、FileCache に載らない場合（ワーカーがディスクから開く）を測る。
+    /// `NEKO_PDF_PAGING_CACHE_MB` でキャッシュの総予算を変える（既定は本番と同じRAMの30%）。
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn pdf_paging_probe() {
+        let Ok(path) = std::env::var("NEKO_PDF_PAGING") else { return };
+        let path = PathBuf::from(path);
+        let rss_mb = |key: &str| {
+            let s = std::fs::read_to_string("/proc/self/status").unwrap();
+            s.lines().find(|l| l.starts_with(key)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) / 1024
+        };
+        let cache_mb = std::env::var("NEKO_PDF_PAGING_CACHE_MB").ok().and_then(|v| v.parse().ok());
+        let (page_max, page_min, file_max) = resolve_cache_budgets(cache_mb);
+        let threads = (std::thread::available_parallelism().map_or(2, |n| n.get()) / 2).max(1);
+        let threads = std::env::var("NEKO_PDF_PAGING_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(threads);
+        println!("開始 RSS={}MB ページ予算={}MB ファイル予算={}MB スレッド={threads}", rss_mb("VmRSS"), page_max / MB, file_max / MB);
+        let total = crate::fs::archive::list_images(&path).len();
+        let len = std::fs::metadata(&path).unwrap().len() as usize;
+        let entry = (std::env::var("NEKO_PDF_PAGING_DISK").is_err() && len <= file_max)
+            .then(|| FileCacheEntry::Raw(std::fs::read(&path).unwrap().into()));
+        println!("ページ数={total} ファイル={}MB FileCache={}", len / MB, entry.is_some());
+        let (queue, results) = spawn_worker(image::imageops::FilterType::Lanczos3, threads, egui::Context::default(), page_max, (4, 32), page_max);
+        let mut cache = PageCache::new(page_max, page_min);
+        let (mut waits, mut peak_cache) = (Vec::new(), 0usize);
+        let t_all = std::time::Instant::now();
+        // 1ページを見ている時間（ms）。0 なら休まず送る。
+        let dwell = std::env::var("NEKO_PDF_PAGING_DWELL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0u64);
+        for cur in 0..total {
+            let lo = cur.saturating_sub(PREFETCH_BEHIND);
+            let hi = (cur + PREFETCH_AHEAD).min(total - 1);
+            let desired = (lo..=hi).filter(|&i| !cache.contains(&path, i, 0)).map(|i| crate::decode_jobs::DesiredDecodeJob {
+                key: crate::decode_jobs::DecodeJobKey { archive_path: path.clone(), page_index: i, generation: 0 },
+                class: if i == cur { crate::decode_jobs::PagePriorityClass::Visible } else if i > cur { crate::decode_jobs::PagePriorityClass::Ahead } else { crate::decode_jobs::PagePriorityClass::Behind },
+                distance: i.abs_diff(cur),
+                payload: LoadRequest {
+                    archive_path: path.clone(), index: i, entry_name: i.to_string(), is_raw_file: false, file_cache_entry: entry.clone(),
+                    target_size: Some((2560, 1440)), exif_enabled: true, image_filter: Default::default(), near_unity_skip: None, vector_fit: true, generation: 0,
+                },
+            }).collect();
+            queue.replace_desired(desired);
+            let t = std::time::Instant::now();
+            let mut store = |cache: &mut PageCache, r: LoadResult| {
+                if let DecodeJobOutcome::Ready(c) = r.outcome { cache.insert(path.clone(), r.index, 0, c, &path, cur); }
+                peak_cache = peak_cache.max(cache.total_bytes());
+            };
+            while let Ok(r) = results.try_recv() { store(&mut cache, r); }
+            while !cache.contains(&path, cur, 0) {
+                store(&mut cache, results.recv_timeout(std::time::Duration::from_secs(60)).expect("ページが届く"));
+            }
+            waits.push(t.elapsed().as_secs_f64() * 1000.0);
+            std::thread::sleep(std::time::Duration::from_millis(dwell));
+            if cur % (total / 8).max(1) == 0 { println!("p{:<4} RSS={}MB ページキャッシュ={}MB", cur + 1, rss_mb("VmRSS"), cache.total_bytes() / MB); }
+        }
+        let all = t_all.elapsed().as_secs_f64();
+        let first = waits[0];
+        waits.sort_by(f64::total_cmp);
+        println!("終了 RSS={}MB 最大RSS={}MB ページキャッシュ最大={}MB", rss_mb("VmRSS"), rss_mb("VmHWM"), peak_cache / MB);
+        println!("送り待ち 1枚目={first:.1}ms 中央={:.1}ms p95={:.1}ms 最大={:.1}ms / 全{total}ページ {all:.1}秒（{:.1}ページ/秒）",
+            waits[total / 2], waits[total * 95 / 100], waits[total - 1], total as f64 / all);
     }
 
     #[test]
