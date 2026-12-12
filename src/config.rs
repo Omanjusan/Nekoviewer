@@ -320,6 +320,9 @@ pub struct AppConfig {
     /// アーカイブ内TXTを画像ページとして開く設定（有効・高さ上限・切り詰め/分割・読込上限・ページ数への算入）。
     /// 永続設定（state の `app_text_page`）。変更時は `fs::archive::text_page::set_options` へ反映する。
     pub text_page: crate::fs::archive::text_page::TextPageOptions,
+    /// PDF描画のピクセル数上限（百万画素）。GUIは持たず、state の `app_pdf_max_megapixels` を手で書き換えて変える。
+    /// 起動時に `fs::archive::pdf::set_max_megapixels` へ反映する。
+    pub pdf_max_megapixels: u32,
     /// 一括タグ付けの照合の切替項目（正規化5項目・類似のしきい値）。永続設定（state の `app_tag_match`）。
     pub tag_match: crate::tag_similarity::MatchOptions,
     /// 一括タグ付けの判定で、学習結果（`tag_learning`）を使うか。永続設定（state の `app_tag_learning_use`）。既定は使う。
@@ -399,6 +402,7 @@ impl AppConfig {
             keymap: Keymap::load(&root),
             config_root: root,
             text_page: Default::default(),
+            pdf_max_megapixels: crate::fs::archive::pdf::DEFAULT_MAX_MEGAPIXELS,
             tag_match: Default::default(),
             tag_learning_use: true,
             tag_confirm_default_review: true,

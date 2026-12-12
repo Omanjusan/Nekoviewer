@@ -538,6 +538,8 @@ pub struct AppState {
     pub app_max_decode_edge_prompt_answered: Option<bool>,
     /// アーカイブ内TXTの画像ページ設定（`TextPageOptions::to_state_str` の形）。
     pub app_text_page: Option<crate::fs::archive::text_page::TextPageOptions>,
+    /// PDF描画のピクセル数上限（百万画素）。範囲外は読み込み時に丸める。
+    pub app_pdf_max_megapixels: Option<u32>,
     /// 一括タグ付けの照合の切替項目（`MatchOptions::to_state_str` の形）。
     pub app_tag_match: Option<crate::tag_similarity::MatchOptions>,
     /// 一括タグ付けの判定で学習結果を使うか。
@@ -620,6 +622,7 @@ impl Default for AppState {
             app_magnifier_zoom_notice_shown: None,
             app_max_decode_edge_prompt_answered: None,
             app_text_page: None,
+            app_pdf_max_megapixels: None,
             app_tag_match: None,
             app_tag_learning_use: None,
             app_tag_confirm_default_review: None,
@@ -743,6 +746,7 @@ fn parse_state_file(path: &Path) -> Option<AppState> {
     let mut app_magnifier_zoom_notice_shown: Option<bool> = None;
     let mut app_max_decode_edge_prompt_answered: Option<bool> = None;
     let mut app_text_page: Option<crate::fs::archive::text_page::TextPageOptions> = None;
+    let mut app_pdf_max_megapixels: Option<u32> = None;
     let mut app_tag_match: Option<crate::tag_similarity::MatchOptions> = None;
     let mut app_tag_learning_use: Option<bool> = None;
     let mut app_tag_confirm_default_review: Option<bool> = None;
@@ -939,6 +943,10 @@ fn parse_state_file(path: &Path) -> Option<AppState> {
                 "app_magnifier_zoom_notice_shown" => { app_magnifier_zoom_notice_shown = v.trim().parse().ok(); }
                 "app_max_decode_edge_prompt_answered" => { app_max_decode_edge_prompt_answered = v.trim().parse().ok(); }
                 "app_text_page" => { app_text_page = crate::fs::archive::text_page::TextPageOptions::from_state_str(v); }
+                "app_pdf_max_megapixels" => {
+                    let r = crate::fs::archive::pdf::MAX_MEGAPIXELS_RANGE;
+                    app_pdf_max_megapixels = v.trim().parse::<u32>().ok().map(|n| n.clamp(*r.start(), *r.end()));
+                }
                 "app_tag_match" => { app_tag_match = crate::tag_similarity::MatchOptions::from_state_str(v); }
                 "app_tag_learning_use" => { app_tag_learning_use = v.parse::<bool>().ok(); }
                 "app_tag_confirm_default_review" => { app_tag_confirm_default_review = v.parse::<bool>().ok(); }
@@ -1241,6 +1249,7 @@ fn parse_state_file(path: &Path) -> Option<AppState> {
         app_magnifier_zoom_notice_shown,
         app_max_decode_edge_prompt_answered,
         app_text_page,
+        app_pdf_max_megapixels,
         app_tag_match,
         app_tag_learning_use,
         app_tag_confirm_default_review,
@@ -1467,6 +1476,7 @@ pub fn save_state(root: &Path, dir: &Path, window_size: (u32, u32), viewer_slots
         app_cfg.decode_threads, default_slot_str, app_cfg.magnifier_zoom_notice_shown, app_cfg.max_decode_edge_prompt_answered,
     ));
     content.push_str(&format!("app_text_page={}\n", app_cfg.text_page.to_state_str()));
+    content.push_str(&format!("app_pdf_max_megapixels={}\n", app_cfg.pdf_max_megapixels));
     content.push_str(&format!("app_tag_match={}\n", app_cfg.tag_match.to_state_str()));
     content.push_str(&format!("app_tag_learning_use={}\n", app_cfg.tag_learning_use));
     content.push_str(&format!("app_tag_confirm_default_review={}\n", app_cfg.tag_confirm_default_review));
@@ -1613,6 +1623,14 @@ mod tests {
         assert_eq!((o.enabled, o.height_limit, o.split, o.read_limit, o.count_in_pages), (false, 5000, true, 2048 * 1024, true));
         assert_eq!(parse_state_text("tp_bad", "app_text_page=junk\n").app_text_page, None);
         assert_eq!(parse_state_text("tp_none", "lang=ja\n").app_text_page, None);
+    }
+
+    #[test]
+    fn pdf_max_megapixels_parses_and_clamps() {
+        assert_eq!(parse_state_text("pdf_mp", "app_pdf_max_megapixels=64\n").app_pdf_max_megapixels, Some(64));
+        assert_eq!(parse_state_text("pdf_mp_hi", "app_pdf_max_megapixels=99999\n").app_pdf_max_megapixels, Some(256));
+        assert_eq!(parse_state_text("pdf_mp_lo", "app_pdf_max_megapixels=0\n").app_pdf_max_megapixels, Some(1));
+        assert_eq!(parse_state_text("pdf_mp_bad", "app_pdf_max_megapixels=junk\n").app_pdf_max_megapixels, None);
     }
 
     #[test]

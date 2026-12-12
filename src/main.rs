@@ -192,6 +192,8 @@ fn main() {
         if let Some(v) = state.app_tag_confirm_intro_open { cfg.tag_confirm_intro_open = v; }
         if let Some(v) = state.app_tag_learn_intro_hidden { cfg.tag_learn_intro_hidden = v; }
         fs::archive::text_page::set_options(cfg.text_page);
+        if let Some(v) = state.app_pdf_max_megapixels { cfg.pdf_max_megapixels = v; }
+        fs::archive::pdf::set_max_megapixels(cfg.pdf_max_megapixels);
         if let Some(v) = &state.app_last_run_version { cfg.last_run_version = v.clone(); }
 
         // 原寸時の最大長辺幅の既定値を 1920 → 4000 に上げた。保存済みの値が新既定値より低く未回答なら、
@@ -339,7 +341,7 @@ fn setup_japanese_font(ctx: &egui::Context) {
 }
 
 #[cfg(target_os = "windows")]
-fn japanese_font_data() -> Option<Vec<u8>> {
+pub(crate) fn japanese_font_data() -> Option<Vec<u8>> {
     let candidates = [
         r"C:\Windows\Fonts\meiryo.ttc",
         r"C:\Windows\Fonts\msgothic.ttc",
@@ -349,7 +351,7 @@ fn japanese_font_data() -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "windows")]
-fn simplified_chinese_font_data() -> Option<Vec<u8>> {
+pub(crate) fn simplified_chinese_font_data() -> Option<Vec<u8>> {
     let candidates = [
         r"C:\Windows\Fonts\msyh.ttc",    // Microsoft YaHei（Win Vista 以降に同梱）
         r"C:\Windows\Fonts\simsun.ttc",  // SimSun
@@ -359,7 +361,7 @@ fn simplified_chinese_font_data() -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "linux")]
-fn japanese_font_data() -> Option<Vec<u8>> {
+pub(crate) fn japanese_font_data() -> Option<Vec<u8>> {
     let candidates = [
         // Flatpak exposes the host fonts below /run/host/fonts.  Reading the
         // font bytes directly is necessary because egui does not use
@@ -391,12 +393,12 @@ fn japanese_font_data() -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "macos")]
-fn japanese_font_data() -> Option<Vec<u8>> {
+pub(crate) fn japanese_font_data() -> Option<Vec<u8>> {
     std::fs::read("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc").ok()
 }
 
 #[cfg(not(target_os = "windows"))]
-fn simplified_chinese_font_data() -> Option<Vec<u8>> {
+pub(crate) fn simplified_chinese_font_data() -> Option<Vec<u8>> {
     None // NotoSansCJK が全 CJK をカバーするため追加フォント不要
 }
 

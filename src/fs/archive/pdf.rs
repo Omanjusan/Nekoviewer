@@ -51,7 +51,7 @@ pub(crate) fn open_pdf(bytes: Arc<[u8]>) -> Result<Pdf, PdfOpenError> {
 
 /// ファイルを読んでPDFを開く。読めない場合も `Invalid`。
 fn open_pdf_path(path: &Path) -> Result<(Arc<[u8]>, Pdf), PdfOpenError> {
-    let bytes: Arc<[u8]> = std::fs::read(path).map_err(|_| PdfOpenError::Invalid)?.into();
+    let bytes = read_shared(path).ok_or(PdfOpenError::Invalid)?;
     let pdf = open_pdf(bytes.clone())?;
     Ok((bytes, pdf))
 }
@@ -363,6 +363,173 @@ pub(crate) fn decode_fast_page(page: &hayro::hayro_syntax::page::Page<'_>) -> Op
     }
 }
 
+// ---------------------------------------------------------------------------
+// 描画経路（hayro）: 高速経路で取れないページを表示サイズでラスタライズする
+// ---------------------------------------------------------------------------
+
+/// 描画ピクセル数の上限の既定値（百万画素）。MediaBox が巨大なPDFや原寸表示で、1ページの RGBA が
+/// 際限なく大きくならないようにする。32MP ≒ RGBA 128MB。state の `app_pdf_max_megapixels` で変更できる。
+pub const DEFAULT_MAX_MEGAPIXELS: u32 = 32;
+/// 設定で受け付ける上限の範囲（百万画素）。
+pub const MAX_MEGAPIXELS_RANGE: std::ops::RangeInclusive<u32> = 1..=256;
+/// 原寸表示（表示サイズの指定なし）のときの描画倍率（1pt に対する倍率。2.0＝144dpi相当）。
+pub const NATIVE_SCALE: f32 = ESTIMATE_SCALE;
+/// hayro の描画面の1辺の上限（内部で u16）。
+const MAX_SIDE: f32 = u16::MAX as f32;
+
+static MAX_PIXELS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(DEFAULT_MAX_MEGAPIXELS as u64 * 1_000_000);
+
+/// 描画ピクセル数の上限を設定する（百万画素。範囲外は丸める）。起動時に state から反映する。
+pub fn set_max_megapixels(mp: u32) {
+    let mp = mp.clamp(*MAX_MEGAPIXELS_RANGE.start(), *MAX_MEGAPIXELS_RANGE.end());
+    MAX_PIXELS.store(mp as u64 * 1_000_000, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn max_pixels() -> f64 {
+    MAX_PIXELS.load(std::sync::atomic::Ordering::Relaxed) as f64
+}
+
+/// ページの原寸（`NATIVE_SCALE` で描画したときのピクセル寸法）。情報表示の「元の解像度」に使う。
+pub(crate) fn native_size(page: &hayro::hayro_syntax::page::Page<'_>) -> (u32, u32) {
+    let (w, h) = page.render_dimensions();
+    (((w * NATIVE_SCALE).round() as u32).max(1), ((h * NATIVE_SCALE).round() as u32).max(1))
+}
+
+/// 描画倍率を決める。表示サイズの指定があれば、その枠にページ全体が収まる倍率（ベクターなので拡大もする）。
+/// 指定なし（原寸）は `NATIVE_SCALE`。どちらもピクセル数の上限と1辺の上限で頭打ちにする（縮小して描画）。
+fn render_scale(dims: (f32, f32), target: Option<(u32, u32)>, max_pixels: f64) -> f32 {
+    let (w, h) = (dims.0.max(1e-3) as f64, dims.1.max(1e-3) as f64);
+    let mut s = match target {
+        Some((tw, th)) => (tw.max(1) as f64 / w).min(th.max(1) as f64 / h),
+        None => NATIVE_SCALE as f64,
+    };
+    if w * h * s * s > max_pixels {
+        s = (max_pixels / (w * h)).sqrt();
+    }
+    // 1px の余裕は浮動小数の丸めで上限を超えないため。
+    let side = MAX_SIDE as f64 - 1.0;
+    s = s.min(side / w).min(side / h);
+    // 1px 未満にならないように（極端に細長いページ）。
+    s.max(1.0 / w.min(h)) as f32
+}
+
+/// 埋め込みなしのCJKフォントの代わりに使う、システムのフォント（初回に必要になったときだけ読む）。
+/// 日本語・韓国語は日本語フォント（Linux の NotoSansCJK は全CJKを含む）、中国語は簡体字フォントを優先する。
+fn cjk_fallback_font(family: &hayro::hayro_interpret::hayro_cmap::CidFamily) -> Option<hayro::hayro_interpret::font::FontData> {
+    use hayro::hayro_interpret::font::FontData;
+    use hayro::hayro_interpret::hayro_cmap::CidFamily;
+    use std::sync::OnceLock;
+    static JA: OnceLock<Option<FontData>> = OnceLock::new();
+    static ZH: OnceLock<Option<FontData>> = OnceLock::new();
+    let ja = || JA.get_or_init(|| crate::japanese_font_data().map(|v| Arc::new(v) as FontData)).clone();
+    match family {
+        CidFamily::AdobeGB1 | CidFamily::AdobeCNS1 => ZH
+            .get_or_init(|| crate::simplified_chinese_font_data().map(|v| Arc::new(v) as FontData))
+            .clone()
+            .or_else(ja),
+        _ => ja(),
+    }
+}
+
+/// hayro の解釈設定。欧文の非埋め込みフォントは同梱の標準14書体の代わり（embed-fonts）、
+/// 非埋め込みのCIDフォント（Adobe-Japan1 など。実質CJK）はシステムのCJKフォントで置き換える。
+fn interpreter_settings() -> hayro::hayro_interpret::InterpreterSettings {
+    use hayro::hayro_interpret::font::FontQuery;
+    use hayro::hayro_interpret::hayro_cmap::CidFamily;
+    hayro::hayro_interpret::InterpreterSettings {
+        font_resolver: Arc::new(|query| match query {
+            FontQuery::Standard(s) => Some(s.get_font_data()),
+            FontQuery::Fallback(f) => {
+                let cjk = f
+                    .character_collection
+                    .as_ref()
+                    .filter(|cc| !matches!(cc.family, CidFamily::Custom { .. }))
+                    .and_then(|cc| cjk_fallback_font(&cc.family));
+                // TTC の先頭（NotoSansCJK は JP、meiryo は Meiryo）を使う。
+                cjk.map(|d| (d, 0)).or_else(|| Some(f.pick_standard_font().get_font_data()))
+            }
+        }),
+        ..Default::default()
+    }
+}
+
+/// ページを hayro で描画する（白背景）。表示サイズ `target`（None＝原寸）に収まる大きさで描く。
+///
+/// 壊れたPDFで hayro がパニックしても、アプリ全体を落とさずこのページだけ失敗（None）にする。
+/// hayro は unsafe を禁止しており、パニックで壊れうる共有状態は描画ごとに作る `RenderCache` だけなので、
+/// `AssertUnwindSafe` で包んでよい。
+pub(crate) fn render_page(page: &hayro::hayro_syntax::page::Page<'_>, target: Option<(u32, u32)>) -> Option<image::RgbaImage> {
+    let scale = render_scale(page.render_dimensions(), target, max_pixels());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cache = hayro::RenderCache::new();
+        let pixmap = hayro::render(
+            page,
+            &cache,
+            &interpreter_settings(),
+            &hayro::RenderSettings::default(),
+            &hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: hayro::vello_cpu::color::palette::css::WHITE },
+        );
+        let (w, h) = (pixmap.width() as u32, pixmap.height() as u32);
+        // 白の不透明背景に描くので、乗算済みアルファのままでも値は同じ（変換を省く）。
+        let raw = pixmap.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied);
+        image::RgbaImage::from_raw(w, h, raw)
+    }));
+    match result {
+        Ok(img) => img.filter(|i| i.width() > 0 && i.height() > 0),
+        Err(_) => {
+            crate::log_perf!("[perf/open] PDF 描画でパニック（このページは失敗扱い）");
+            None
+        }
+    }
+}
+
+/// 1ページを画像にする（高速経路→描画経路）。高速経路の結果は呼び出し側で表示サイズへ縮小するので
+/// `Fast`、描画結果は既に表示サイズなので `Rendered` で返す。
+pub(crate) enum PageRaster {
+    Fast(image::DynamicImage),
+    Rendered(image::RgbaImage),
+}
+
+pub(crate) fn rasterize_page(page: &hayro::hayro_syntax::page::Page<'_>, target: Option<(u32, u32)>) -> Option<PageRaster> {
+    let fast = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_fast_page(page))).ok().flatten();
+    if let Some(img) = fast {
+        return Some(PageRaster::Fast(img));
+    }
+    render_page(page, target).map(PageRaster::Rendered)
+}
+
+// ---------------------------------------------------------------------------
+// バイト列の共有: FileCache に載らない大きなPDFでも、ワーカースレッドごとに丸ごと読まない
+// ---------------------------------------------------------------------------
+
+struct SharedFile {
+    path: std::path::PathBuf,
+    len: u64,
+    mtime: Option<std::time::SystemTime>,
+    bytes: std::sync::Weak<[u8]>,
+}
+
+/// PDFのバイト列を読む。直前に読んだ同じファイル（サイズ・更新日時が同じ）が誰かに保持されていれば、
+/// それを共有する。保持者（ワーカーの開いた文書・FileCache）がいなくなれば自然に解放される（弱参照）。
+pub(crate) fn read_shared(path: &Path) -> Option<Arc<[u8]>> {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<SharedFile>> = Mutex::new(None);
+    let meta = std::fs::metadata(path).ok()?;
+    let (len, mtime) = (meta.len(), meta.modified().ok());
+    {
+        let last = LAST.lock().unwrap();
+        if let Some(f) = last.as_ref().filter(|f| f.path == path && f.len == len && f.mtime == mtime) {
+            if let Some(b) = f.bytes.upgrade() {
+                return Some(b);
+            }
+        }
+    }
+    let bytes: Arc<[u8]> = std::fs::read(path).ok()?.into();
+    *LAST.lock().unwrap() = Some(SharedFile { path: path.to_path_buf(), len, mtime, bytes: Arc::downgrade(&bytes) });
+    Some(bytes)
+}
+
 #[cfg(test)]
 pub(crate) mod test_pdf {
     //! テスト用の最小PDFを組み立てる（外部ツール不要）。xref のオフセットは正しく計算する。
@@ -425,6 +592,19 @@ pub(crate) mod test_pdf {
         let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         e.write_all(data).unwrap();
         e.finish().unwrap()
+    }
+
+    /// 1行の文字を描くページ。`fonts` はフォント辞書群（/F1 から順に）、`content` は内容ストリーム。
+    pub(crate) fn text_page(font_objs: &[&str], content: &str) -> Vec<u8> {
+        // 1: Catalog, 2: Pages, 3: Page, 4: Contents, 5..: フォント関連（呼び出し側がオブジェクト番号を決める）
+        let mut objs = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        ];
+        objs.extend(font_objs.iter().map(|o| o.as_bytes().to_vec()));
+        build(&objs)
     }
 
     /// ベクター図形だけのページを `pages` 枚持つPDF（各ページ `w`×`h` pt、塗りつぶし矩形1つ）。
@@ -672,6 +852,129 @@ mod tests {
             let t = std::time::Instant::now();
             let r = decode_fast_page(page);
             println!("p{} 高速経路={} {:?} {:.1}ms", i + 1, r.is_some(), r.map(|im| (im.width(), im.height())), t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    // --- 描画経路 ---
+
+    #[test]
+    fn render_scale_fits_target_and_respects_caps() {
+        // 枠に収まる倍率（拡大もする）。A4(595×842) を 1190×1684 の枠へ → 2倍。
+        let s = render_scale((595.0, 842.0), Some((1190, 1684)), 1e12);
+        assert!((s - 2.0).abs() < 1e-3);
+        // 横長の枠では高さで決まる。
+        let s = render_scale((100.0, 200.0), Some((1000, 400)), 1e12);
+        assert!((s - 2.0).abs() < 1e-3);
+        // 原寸は NATIVE_SCALE。
+        assert!((render_scale((100.0, 100.0), None, 1e12) - NATIVE_SCALE).abs() < 1e-6);
+        // ピクセル数の上限で縮小（1万pt四方を原寸 → 上限 1MP なら 1000×1000 程度）。
+        let s = render_scale((10_000.0, 10_000.0), None, 1e6);
+        assert!(((10_000.0 * s) - 1000.0).abs() < 1.0);
+        // 1辺は u16 に収める（細長いページ）。
+        let s = render_scale((100.0, 100_000.0), Some((100_000, 10_000_000)), 1e18);
+        assert!(100_000.0 * s <= MAX_SIDE);
+    }
+
+    #[test]
+    fn renders_vector_page_with_white_background() {
+        // 200×300pt、(10,10)-(110,110) に青系の矩形。2倍で描くと 400×600px。
+        let pdf = page_of(test_pdf::vector_pages(1, 200, 300));
+        let img = render_page(&pdf.pages()[0], Some((400, 600))).expect("描画できる");
+        assert_eq!((img.width(), img.height()), (400, 600));
+        assert_eq!(img.get_pixel(390, 10).0, [255, 255, 255, 255], "背景は白・不透明");
+        // PDFは下が原点。矩形は画像の下側 (20..220, 380..580) に来る。
+        let p = img.get_pixel(100, 500).0;
+        assert!(p[2] > 150 && p[0] < 100 && p[3] == 255, "矩形の色 {p:?}");
+        assert!(matches!(rasterize_page(&pdf.pages()[0], Some((400, 600))), Some(PageRaster::Rendered(_))));
+    }
+
+    #[test]
+    fn render_downscales_when_over_pixel_cap() {
+        let pdf = page_of(test_pdf::vector_pages(1, 1000, 1000));
+        let scale = render_scale(pdf.pages()[0].render_dimensions(), Some((20_000, 20_000)), 4e6);
+        let img = render_page(&pdf.pages()[0], None).unwrap();
+        // 既定の上限（32MP）以内。
+        assert!((img.width() as u64 * img.height() as u64) <= DEFAULT_MAX_MEGAPIXELS as u64 * 1_000_000);
+        assert!((1000.0 * scale - 2000.0).abs() < 1.0, "上限 4MP なら 2000px 四方");
+    }
+
+    #[test]
+    fn page_with_garbage_content_still_renders_without_panic() {
+        // 演算子として解釈できない中身。hayro は読み飛ばして白紙を描く（パニックしない）。
+        let content = "q 1 0 0 cm ) ( ] [ /Nope Do BT ET Q 99999999999999999999 w";
+        let jpeg = test_pdf::jpeg_bytes(8, 8);
+        let pdf = page_of(test_pdf::image_page("/Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", &jpeg, content, (100, 100), ""));
+        assert!(rasterize_page(&pdf.pages()[0], Some((100, 100))).is_some());
+    }
+
+    #[test]
+    fn corrupt_jpeg_in_fast_path_falls_back_to_render() {
+        // 条件は高速経路だが JPEG が壊れている → デコード失敗で描画経路へ（hayro も描けなければ白紙）。
+        let pdf = page_of(test_pdf::image_page(
+            "/Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+            b"not a jpeg", FULL, (200, 300), ""));
+        assert!(matches!(rasterize_page(&pdf.pages()[0], Some((200, 300))), Some(PageRaster::Rendered(_))));
+    }
+
+    #[test]
+    fn worker_renders_vector_pdf_page() {
+        let path = write_temp("worker_vec.pdf", &test_pdf::vector_pages(2, 200, 300));
+        let img = crate::cache::decode_full_res_static_page(&path, "1", image::imageops::FilterType::Triangle, 64 << 20, (2, 8), 64 << 20, true)
+            .expect("描画経路でページが取れる");
+        // 原寸（表示サイズ指定なし）は NATIVE_SCALE 倍。
+        assert_eq!((img.width(), img.height()), (400, 600));
+    }
+
+    #[test]
+    fn shared_read_reuses_live_bytes() {
+        let path = write_temp("shared.pdf", &test_pdf::vector_pages(1, 100, 100));
+        let a = read_shared(&path).unwrap();
+        let b = read_shared(&path).unwrap();
+        assert!(Arc::ptr_eq(&a, &b), "保持者がいる間は同じバイト列を共有");
+    }
+
+    /// 黒っぽい画素（文字が描かれた印）の数。
+    fn dark_pixels(img: &image::RgbaImage) -> usize {
+        img.pixels().filter(|p| p[0] < 128 && p[1] < 128 && p[2] < 128).count()
+    }
+
+    #[test]
+    fn renders_non_embedded_standard_font_text() {
+        let pdf = page_of(test_pdf::text_page(
+            &["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"],
+            "BT /F1 48 Tf 10 30 Td (Hello) Tj ET"));
+        let img = render_page(&pdf.pages()[0], Some((600, 200))).unwrap();
+        assert!(dark_pixels(&img) > 500, "欧文の非埋め込みフォントは同梱の代替書体で描ける");
+    }
+
+    /// 埋め込みなしの日本語CIDフォント（Adobe-Japan1 / UniJIS-UCS2-H）。システムのCJKフォントで描く。
+    /// CJKフォントの無い環境（CI等）では描けないので、フォントが見つかるときだけ検査する。
+    #[test]
+    fn renders_non_embedded_japanese_cid_font_with_system_font() {
+        if crate::japanese_font_data().is_none() {
+            eprintln!("システムのCJKフォントが無いので省略");
+            return;
+        }
+        let fonts = [
+            "<< /Type /Font /Subtype /Type0 /BaseFont /KozMinPr6N-Regular /Encoding /UniJIS-UCS2-H /DescendantFonts [6 0 R] >>",
+            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /KozMinPr6N-Regular /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> /FontDescriptor 7 0 R /DW 1000 >>",
+            "<< /Type /FontDescriptor /FontName /KozMinPr6N-Regular /Flags 6 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>",
+        ];
+        // 「日本語」(U+65E5 U+672C U+8A9E) を UCS-2 で。
+        let pdf = page_of(test_pdf::text_page(&fonts, "BT /F1 60 Tf 10 25 Td <65E5672C8A9E> Tj ET"));
+        let img = render_page(&pdf.pages()[0], Some((600, 200))).unwrap();
+        assert!(dark_pixels(&img) > 1000, "日本語の文字が描かれている（黒画素 {}）", dark_pixels(&img));
+        // 比較: hayro の既定設定（CJKの代替なし＝欧文書体に置き換わる）では、ほとんど描けない。
+        let page = &pdf.pages()[0];
+        let cache = hayro::RenderCache::new();
+        let px = hayro::render(page, &cache, &hayro::hayro_interpret::InterpreterSettings::default(), &hayro::RenderSettings::default(),
+            &hayro::PixmapSettings { x_scale: 2.0, y_scale: 2.0, bg_color: hayro::vello_cpu::color::palette::css::WHITE });
+        let (w, h) = (px.width() as u32, px.height() as u32);
+        let plain = image::RgbaImage::from_raw(w, h, px.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied)).unwrap();
+        assert!(dark_pixels(&plain) * 3 < dark_pixels(&img), "代替なし {} / 代替あり {}", dark_pixels(&plain), dark_pixels(&img));
+        if let Ok(dir) = std::env::var("NEKO_PDF_DUMP") {
+            img.save(std::path::Path::new(&dir).join("ja_cid_with_system_font.png")).unwrap();
+            plain.save(std::path::Path::new(&dir).join("ja_cid_default.png")).unwrap();
         }
     }
 }
