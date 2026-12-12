@@ -15,7 +15,13 @@ All notable changes to this project will be documented in this file.
 
 - Enhanced tag editing and viewing
 - Reworked the similar image detection algorithm
+
+### Fixed
+
 - (Japanese only) Fixed inconsistent wording in the Japanese UI
+- Added protection against crafted PDFs, archives and images that cause crashes or memory exhaustion
+- Fixed image files stored after a text file in a 7z archive not being displayed
+- Pages that fail to load now show a message saying so
 
 ## [1.12.0] - 2026-11-18
 
