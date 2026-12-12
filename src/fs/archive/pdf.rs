@@ -11,6 +11,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use hayro::hayro_syntax::limits::{self, Limits};
 use hayro::hayro_syntax::{LoadPdfError, Pdf, PdfData};
 
 use super::progress::{ArchiveOpenProgress, ProgressCallback};
@@ -46,15 +47,28 @@ pub(crate) fn open_pdf(bytes: Arc<[u8]>) -> Result<Pdf, PdfOpenError> {
 
 /// `read_shared` で読んだバイト列からPDFを開く。開いた文書が `SharedBytes` を保持する。
 pub(crate) fn open_shared(bytes: Arc<SharedBytes>) -> Result<Pdf, PdfOpenError> {
+    open_shared_with(bytes, Limits::default())
+}
+
+/// `open_shared` の本体。上限（`Limits`）を超えたPDFは、一部のオブジェクトが欠けたまま開けてしまうことが
+/// あるので、開けなかった扱いにする。
+fn open_shared_with(bytes: Arc<SharedBytes>, max: Limits) -> Result<Pdf, PdfOpenError> {
     let data: PdfData = bytes.into();
-    guard_open(|| Pdf::new(data))
+    guard_open(|| {
+        let (pdf, exceeded) = limits::scoped(max, || Pdf::new(data));
+        if exceeded {
+            crate::log_perf!("[perf/open] PDF 解析で展開サイズの上限を超えた（開かない）");
+            return Err(LoadPdfError::Invalid);
+        }
+        pdf
+    })
 }
 
 /// PDFの解析を実行し、失敗理由に直す。解析中のパニックは、壊れたPDF（`Invalid`）として扱う。
 ///
 /// `Pdf::new` は xref とページ一覧まで全部作るので、開いた後の `pages()` は参照を返すだけになる。
 /// パニックで壊れうるのは作りかけの文書だけで、それは捨てるので `AssertUnwindSafe` で包んでよい。
-/// メモリ確保の失敗はパニックではなくプロセスの異常終了なので、ここでは防げない。
+/// メモリ確保の失敗はパニックではなくプロセスの異常終了なので、ここでは防げない（そちらは `Limits` で防ぐ）。
 fn guard_open<T>(parse: impl FnOnce() -> Result<T, LoadPdfError>) -> Result<T, PdfOpenError> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(parse)) {
         Ok(Ok(pdf)) => Ok(pdf),
@@ -357,6 +371,9 @@ pub(crate) fn extract_full_page_image(page: &hayro::hayro_syntax::page::Page<'_>
             if dict.get::<i64>(b"BitsPerComponent") != Some(8) {
                 return None;
             }
+            if u64::from(w) * u64::from(h) > Limits::default().max_image_pixels {
+                return None;
+            }
             let data = stream.decoded().ok()?;
             let need = (w as usize).checked_mul(h as usize)?.checked_mul(comps as usize)?;
             if data.len() < need {
@@ -373,11 +390,28 @@ pub(crate) fn extract_full_page_image(page: &hayro::hayro_syntax::page::Page<'_>
     }
 }
 
+/// JPEGのヘッダの寸法が画素数の上限以内か。JPEGとして読めないものも false（既存のデコーダは中身の形式を
+/// 見分けるので、JPEG以外のデータを渡さない）。
+/// 上限を超えても描画経路へ回す: ヘッダの寸法だけが壊れたJPEGは、hayro が画像辞書の寸法に直して読める。
+/// 本当に大きい画像は、描画経路の同じ上限で失敗になる。
+fn jpeg_within_limits(buf: &[u8]) -> bool {
+    use image::ImageDecoder;
+    image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(buf)).is_ok_and(|d| {
+        let (w, h) = d.dimensions();
+        u64::from(w) * u64::from(h) <= Limits::default().max_image_pixels
+    })
+}
+
 /// 高速経路でページ画像をデコードする（JPEGは既存のデコーダ、画素はそのまま）。取り出し・デコードの
 /// どちらかに失敗したら None。Exif の向きは適用しない（PDFビューアーはPDF内のJPEGのExifを見ないため）。
 pub(crate) fn decode_fast_page(page: &hayro::hayro_syntax::page::Page<'_>) -> Option<image::DynamicImage> {
     match extract_full_page_image(page)? {
-        FastPageImage::Jpeg(buf) => super::decode::decode_image_bytes(&buf, false),
+        FastPageImage::Jpeg(buf) => {
+            if !jpeg_within_limits(&buf) {
+                return None;
+            }
+            super::decode::decode_image_bytes(&buf, false)
+        }
         FastPageImage::Pixels(img) => Some(img),
     }
 }
@@ -520,11 +554,24 @@ pub(crate) enum PageRaster {
 }
 
 pub(crate) fn rasterize_page(page: &hayro::hayro_syntax::page::Page<'_>, target: Option<(u32, u32)>, fit: bool) -> Option<PageRaster> {
-    let fast = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_fast_page(page))).ok().flatten();
-    if let Some(img) = fast {
-        return Some(PageRaster::Fast(img));
+    rasterize_page_with(page, target, fit, Limits::default())
+}
+
+/// `rasterize_page` の本体。展開サイズか画像の画素数が上限（`Limits`）を超えたら、ページごと失敗にする
+/// （hayro は超えた画像だけを飛ばして描くので、欠けたページを成功として見せないため）。
+fn rasterize_page_with(page: &hayro::hayro_syntax::page::Page<'_>, target: Option<(u32, u32)>, fit: bool, max: Limits) -> Option<PageRaster> {
+    let (raster, exceeded) = limits::scoped(max, || {
+        let fast = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_fast_page(page))).ok().flatten();
+        if let Some(img) = fast {
+            return Some(PageRaster::Fast(img));
+        }
+        render_page(page, target, fit).map(PageRaster::Rendered)
+    });
+    if exceeded {
+        crate::log_perf!("[perf/open] PDF 展開サイズか画像の画素数の上限を超えた（このページは失敗扱い）");
+        return None;
     }
-    render_page(page, target, fit).map(PageRaster::Rendered)
+    raster
 }
 
 /// サムネイル元画像の長辺の上限（px）。サムネは最大でも見開き表紙の片側切り出し（長辺768）程度なので、
@@ -845,6 +892,98 @@ mod tests {
         let path = write_temp("broken.pdf", b"%PDF-1.7\nthis is not a pdf body\n");
         assert!(super::super::list_images(&path).is_empty());
         assert_eq!(open_failure(&path), Some(PdfOpenError::Invalid));
+    }
+
+    /// 画像XObjectを1枚描くページを、上限 `max` でラスタライズできるか。
+    fn rasterizes(dict: &str, data: &[u8], content: &str, max: Limits) -> bool {
+        let pdf = open_pdf(test_pdf::image_page(dict, data, content, (100, 100), "").into()).unwrap();
+        let first = rasterize_page_with(&pdf.pages()[0], Some((100, 100)), true, max).is_some();
+        // 同じ文書でもう一度描いても結果は同じ（失敗したページが、次に白紙の成功にならない）。
+        assert_eq!(rasterize_page_with(&pdf.pages()[0], Some((100, 100)), true, max).is_some(), first);
+        first
+    }
+
+    const DRAW: &str = "100 0 0 100 0 0 cm /Im0 Do";
+    /// 高速経路に乗らない内容（色指定が付く）。
+    const DRAW_SLOW: &str = "1 0 0 rg 100 0 0 100 0 0 cm /Im0 Do";
+
+    fn small_limits() -> Limits {
+        Limits { max_stream_bytes: 100_000, max_total_bytes: 1_000_000, max_image_pixels: 1_000_000 }
+    }
+
+    #[test]
+    fn decompression_bombs_fail_the_page() {
+        let dict = |f: &str| format!("/Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter {f}");
+        let once = |n: usize| test_pdf::flate(&vec![0; n]);
+        for draw in [DRAW, DRAW_SLOW] {
+            // ちょうど上限までは通り、1バイトでも超えたら失敗。
+            assert!(rasterizes(&dict("/FlateDecode"), &once(100_000), draw, small_limits()));
+            assert!(!rasterizes(&dict("/FlateDecode"), &once(100_001), draw, small_limits()));
+            assert!(!rasterizes(&dict("/FlateDecode"), &once(5_000_000), draw, small_limits()));
+            // 多段の圧縮・ランレングス。
+            assert!(!rasterizes(&dict("[/FlateDecode /FlateDecode]"), &test_pdf::flate(&once(5_000_000)), draw, small_limits()));
+            assert!(!rasterizes(&dict("/RunLengthDecode"), &[129u8, 0].repeat(1000), draw, small_limits()));
+        }
+    }
+
+    #[test]
+    fn oversized_content_stream_fails_every_time() {
+        let mut content = b"0 0 10 10 re f ".to_vec();
+        content.resize(200_000, b' ');
+        let body = test_pdf::flate(&content);
+        let mut stream = format!("<< /Filter /FlateDecode /Length {} >>\nstream\n", body.len()).into_bytes();
+        stream.extend_from_slice(&body);
+        stream.extend_from_slice(b"\nendstream");
+        let pdf = open_pdf(test_pdf::build(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".to_vec(),
+            stream,
+        ]).into()).unwrap();
+        let page = &pdf.pages()[0];
+        for _ in 0..2 {
+            assert!(rasterize_page_with(page, None, false, small_limits()).is_none(), "2回目も白紙の成功にならない");
+        }
+        assert!(rasterize_page(page, None, false).is_some(), "上限内なら同じ文書で描ける");
+    }
+
+    #[test]
+    fn total_counts_each_stream_once() {
+        let dict = "/Width 100 /Height 100 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode";
+        let data = test_pdf::flate(&[0; 10_000]);
+        let max = Limits { max_total_bytes: 15_000, ..small_limits() };
+        // 同じ画像を何度描いても1回ぶん。
+        assert!(rasterizes(dict, &data, &"q 10 0 0 10 0 0 cm /Im0 Do Q ".repeat(20), max));
+        assert!(!rasterizes(dict, &data, DRAW_SLOW, Limits { max_total_bytes: 9_999, ..max }));
+    }
+
+    #[test]
+    fn images_with_too_many_pixels_fail_the_page() {
+        // 中身はほとんど無いのに、寸法だけが巨大な画像。
+        let raw = "/Width 60000 /Height 60000 /ColorSpace /DeviceRGB /BitsPerComponent 8";
+        for draw in [DRAW, DRAW_SLOW] {
+            assert!(!rasterizes(raw, &[0; 100], draw, Limits::default()));
+            for (filter, parms) in [("/CCITTFaxDecode", "/DecodeParms << /K -1 /Columns 60000 >>"), ("/FlateDecode", "")] {
+                let dict = format!("/Width 60000 /Height 60000 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter {filter} {parms}");
+                assert!(!rasterizes(&dict, &test_pdf::flate(&[0; 100]), draw, Limits::default()));
+            }
+        }
+    }
+
+    #[test]
+    fn jpeg_with_huge_header_dimensions() {
+        let mut jpeg = test_pdf::jpeg_bytes(64, 64);
+        let sof = jpeg.windows(2).position(|w| w == [0xFF, 0xC0] || w == [0xFF, 0xC2]).unwrap();
+        jpeg[sof + 5..sof + 9].copy_from_slice(&[0x75, 0x30, 0x75, 0x30]); // 30000×30000
+        assert!(!jpeg_within_limits(&jpeg));
+        assert!(jpeg_within_limits(&test_pdf::jpeg_bytes(64, 64)));
+        assert!(!jpeg_within_limits(b"RIFF....WEBP"), "JPEG以外は既存のデコーダへ渡さない");
+        let dict = |n: u32| format!("/Width {n} /Height {n} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode");
+        for draw in [DRAW, DRAW_SLOW] {
+            assert!(!rasterizes(&dict(30000), &jpeg, draw, Limits::default()));
+            // 画像辞書の寸法が正しければ、hayro がヘッダを直して読む。
+            assert!(rasterizes(&dict(64), &jpeg, draw, Limits::default()));
+        }
     }
 
     #[test]

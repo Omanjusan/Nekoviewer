@@ -91,3 +91,5 @@ opt-level = 3
 
 [patch.crates-io]
 libdav1d-sys = { path = "local/libdav1d-sys" }
+# 細工されたPDFによるメモリ枯渇を防ぐ上限（展開量・画像の画素数）を追加した版。差分は local/hayro-syntax/PATCH.md。
+hayro-syntax = { path = "local/hayro-syntax" }
