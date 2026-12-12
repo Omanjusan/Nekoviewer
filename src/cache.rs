@@ -209,10 +209,9 @@ impl OpenArchive {
             }
             Self::Pdf(pdf) => {
                 let index = crate::fs::archive::pdf::parse_page_entry_name(entry_name)?;
-                let page = pdf.pages().get(index)?;
                 let t = std::time::Instant::now();
                 // 高速経路（全面画像1枚）→ 取れなければ hayro で表示サイズに描画。どちらも失敗なら None（失敗ページ）。
-                match crate::fs::archive::pdf::rasterize_page(page, target_size, job_vector_fit())? {
+                match crate::fs::archive::pdf::rasterize_pdf_page(pdf, index, target_size, job_vector_fit())? {
                     crate::fs::archive::pdf::PageRaster::Fast(img) => {
                         crate::log_perf!("[perf/open] PDF p{} 高速経路 {}x{} {:.1}ms", index + 1, img.width(), img.height(), t.elapsed().as_secs_f64() * 1000.0);
                         Some(PageContent::Static(resize_for_display_with(img, filter, target_size, job_near_unity_skip())))
@@ -220,7 +219,7 @@ impl OpenArchive {
                     crate::fs::archive::pdf::PageRaster::Rendered(rgba) => {
                         crate::log_perf!("[perf/open] PDF p{} 描画 {}x{} {:.1}ms", index + 1, rgba.width(), rgba.height(), t.elapsed().as_secs_f64() * 1000.0);
                         // 既に表示サイズで描いてあるので縮小しない。元の解像度は原寸（NATIVE_SCALE）で描いたときの寸法。
-                        set_last_page_meta(PageMeta { orig: crate::fs::archive::pdf::native_size(page), animated: false });
+                        set_last_page_meta(PageMeta { orig: crate::fs::archive::pdf::native_size(pdf.pages().get(index)?), animated: false });
                         Some(PageContent::Static(rgba))
                     }
                 }

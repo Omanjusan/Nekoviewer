@@ -47,21 +47,53 @@ pub(crate) fn open_pdf(bytes: Arc<[u8]>) -> Result<Pdf, PdfOpenError> {
 
 /// `read_shared` で読んだバイト列からPDFを開く。開いた文書が `SharedBytes` を保持する。
 pub(crate) fn open_shared(bytes: Arc<SharedBytes>) -> Result<Pdf, PdfOpenError> {
-    open_shared_with(bytes, Limits::default())
+    let data: PdfData = bytes.clone().into();
+    // 上限（`Limits`）を超えたPDFは、一部のオブジェクトが欠けたまま開けてしまうことがあるので、開けなかった扱いにする。
+    skip_known_over_limit(&bytes.0, OPEN_SLOT, || limits::scoped(Limits::default(), || guard_open(|| Pdf::new(data))))
+        .unwrap_or(Err(PdfOpenError::Invalid))
 }
 
-/// `open_shared` の本体。上限（`Limits`）を超えたPDFは、一部のオブジェクトが欠けたまま開けてしまうことが
-/// あるので、開けなかった扱いにする。
-fn open_shared_with(bytes: Arc<SharedBytes>, max: Limits) -> Result<Pdf, PdfOpenError> {
-    let data: PdfData = bytes.into();
-    guard_open(|| {
-        let (pdf, exceeded) = limits::scoped(max, || Pdf::new(data));
-        if exceeded {
-            crate::log_perf!("[perf/open] PDF 解析で展開サイズの上限を超えた（開かない）");
-            return Err(LoadPdfError::Invalid);
-        }
-        pdf
-    })
+// ---------------------------------------------------------------------------
+// 上限を超えたPDFの記憶: 同じ危険なPDFに、毎回上限いっぱいの時間とメモリを使わない
+// ---------------------------------------------------------------------------
+
+/// `skip_known_over_limit` で、ページではなく「開く処理」を表す番号。
+const OPEN_SLOT: usize = usize::MAX;
+
+/// 中身の見分け用の値。長さと、等間隔の5か所（先頭と末尾を含む）の4KBから作る。
+/// パスではなく中身で見分けるので、書き換えられたPDFは自動で再挑戦になる。
+fn content_key(bytes: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    const WINDOW: usize = 4096;
+    let mut h = DefaultHasher::new();
+    bytes.len().hash(&mut h);
+    let last = bytes.len().saturating_sub(WINDOW);
+    for i in 0..5 {
+        let start = last / 4 * i + if i == 4 { last % 4 } else { 0 };
+        bytes[start..(start + WINDOW).min(bytes.len())].hash(&mut h);
+    }
+    h.finish()
+}
+
+/// `f`（結果と「上限を超えたか」を返す）を実行する。上限を超えたら None を返し、アプリの起動中は覚えておいて、
+/// 同じ中身の同じ `slot`（ページ番号か `OPEN_SLOT`）を次からは実行せずに None を返す。
+/// 覚えるのは上限を超えたものだけ。ほかの失敗は、今までどおり呼び出し側の都合で再試行できる。
+fn skip_known_over_limit<T>(bytes: &[u8], slot: usize, f: impl FnOnce() -> (T, bool)) -> Option<T> {
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+    static KNOWN: Mutex<BTreeSet<(u64, usize)>> = Mutex::new(BTreeSet::new());
+    // ふつうは1件も無いので、そのときは中身の計算もしない。
+    let any = !KNOWN.lock().unwrap().is_empty();
+    if any && KNOWN.lock().unwrap().contains(&(content_key(bytes), slot)) {
+        return None;
+    }
+    let (value, exceeded) = f();
+    if exceeded {
+        crate::log_perf!("[perf/open] PDF 展開サイズ・画像の画素数・時間のどれかの上限を超えた（失敗扱い。起動中は再試行しない）");
+        KNOWN.lock().unwrap().insert((content_key(bytes), slot));
+        return None;
+    }
+    Some(value)
 }
 
 /// PDFの解析を実行し、失敗理由に直す。解析中のパニックは、壊れたPDF（`Invalid`）として扱う。
@@ -553,27 +585,25 @@ pub(crate) enum PageRaster {
     Rendered(image::RgbaImage),
 }
 
-pub(crate) fn rasterize_page(page: &hayro::hayro_syntax::page::Page<'_>, target: Option<(u32, u32)>, fit: bool) -> Option<PageRaster> {
-    rasterize_page_with(page, target, fit, Limits::default())
+/// `index` ページ目（0始まり）を画像にする。前に上限を超えたページは、描かずに失敗を返す。
+pub(crate) fn rasterize_pdf_page(pdf: &Pdf, index: usize, target: Option<(u32, u32)>, fit: bool) -> Option<PageRaster> {
+    let page = pdf.pages().get(index)?;
+    skip_known_over_limit(pdf.data().as_ref(), index, || rasterize_page_with(page, target, fit, Limits::default()))?
 }
 
-/// `rasterize_page` の本体。展開サイズ・画像の画素数・時間が上限（`Limits`）を超えたら、ページごと失敗にする
-/// （hayro は超えた画像だけを飛ばして描くので、欠けたページを成功として見せないため）。
+/// 1ページを画像にする。2つ目の値は、上限を超えたか。展開サイズ・画像の画素数・時間が上限（`Limits`）を超えたら、ページごと失敗にする
+/// （hayro は超えた画像だけを飛ばして描くので、欠けたページを成功として見せないため。呼び出し側は、2つ目の値が
+/// true なら1つ目を使わない）。
 /// 時間切れは巻き戻しで抜けてくるので、`scoped` の中の `catch_unwind` で受ける。高速経路で時間切れになった場合も
 /// 描画経路へ進むが、期限は共通なので、最初の確認ですぐ抜ける。
-fn rasterize_page_with(page: &hayro::hayro_syntax::page::Page<'_>, target: Option<(u32, u32)>, fit: bool, max: Limits) -> Option<PageRaster> {
-    let (raster, exceeded) = limits::scoped(max, || {
+fn rasterize_page_with(page: &hayro::hayro_syntax::page::Page<'_>, target: Option<(u32, u32)>, fit: bool, max: Limits) -> (Option<PageRaster>, bool) {
+    limits::scoped(max, || {
         let fast = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_fast_page(page))).ok().flatten();
         if let Some(img) = fast {
             return Some(PageRaster::Fast(img));
         }
         render_page(page, target, fit).map(PageRaster::Rendered)
-    });
-    if exceeded {
-        crate::log_perf!("[perf/open] PDF 展開サイズ・画像の画素数・時間のどれかの上限を超えた（このページは失敗扱い）");
-        return None;
-    }
-    raster
+    })
 }
 
 /// サムネイル元画像の長辺の上限（px）。サムネは最大でも見開き表紙の片側切り出し（長辺768）程度なので、
@@ -584,8 +614,7 @@ const THUMB_SOURCE_EDGE: u32 = 1024;
 pub(crate) fn load_first_page_image(path: &Path) -> Option<image::DynamicImage> {
     let t = std::time::Instant::now();
     let (_, pdf) = open_pdf_path(path).ok()?;
-    let page = pdf.pages().first()?;
-    let img = match rasterize_page(page, Some((THUMB_SOURCE_EDGE, THUMB_SOURCE_EDGE)), false)? {
+    let img = match rasterize_pdf_page(&pdf, 0, Some((THUMB_SOURCE_EDGE, THUMB_SOURCE_EDGE)), false)? {
         PageRaster::Fast(img) => img,
         PageRaster::Rendered(rgba) => image::DynamicImage::ImageRgba8(rgba),
     };
@@ -853,6 +882,18 @@ pub(crate) mod test_pdf {
 mod tests {
     use super::*;
 
+    type TestPage<'a> = hayro::hayro_syntax::page::Page<'a>;
+
+    /// 上限を超えたら None にして、1ページを画像にする（記憶は使わない）。
+    fn rasterize_limited(page: &TestPage<'_>, target: Option<(u32, u32)>, fit: bool, max: Limits) -> Option<PageRaster> {
+        let (raster, exceeded) = rasterize_page_with(page, target, fit, max);
+        raster.filter(|_| !exceeded)
+    }
+
+    fn rasterize_page(page: &TestPage<'_>, target: Option<(u32, u32)>, fit: bool) -> Option<PageRaster> {
+        rasterize_limited(page, target, fit, Limits::default())
+    }
+
     fn write_temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("neko_pdf_test_{}_{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -899,9 +940,9 @@ mod tests {
     /// 画像XObjectを1枚描くページを、上限 `max` でラスタライズできるか。
     fn rasterizes(dict: &str, data: &[u8], content: &str, max: Limits) -> bool {
         let pdf = open_pdf(test_pdf::image_page(dict, data, content, (100, 100), "").into()).unwrap();
-        let first = rasterize_page_with(&pdf.pages()[0], Some((100, 100)), true, max).is_some();
+        let first = rasterize_limited(&pdf.pages()[0], Some((100, 100)), true, max).is_some();
         // 同じ文書でもう一度描いても結果は同じ（失敗したページが、次に白紙の成功にならない）。
-        assert_eq!(rasterize_page_with(&pdf.pages()[0], Some((100, 100)), true, max).is_some(), first);
+        assert_eq!(rasterize_limited(&pdf.pages()[0], Some((100, 100)), true, max).is_some(), first);
         first
     }
 
@@ -944,7 +985,7 @@ mod tests {
         ]).into()).unwrap();
         let page = &pdf.pages()[0];
         for _ in 0..2 {
-            assert!(rasterize_page_with(page, None, false, small_limits()).is_none(), "2回目も白紙の成功にならない");
+            assert!(rasterize_limited(page, None, false, small_limits()).is_none(), "2回目も白紙の成功にならない");
         }
         assert!(rasterize_page(page, None, false).is_some(), "上限内なら同じ文書で描ける");
     }
@@ -972,7 +1013,7 @@ mod tests {
         let max = Limits { max_time: std::time::Duration::from_millis(200), ..Limits::default() };
         for _ in 0..2 {
             let t = std::time::Instant::now();
-            assert!(rasterize_page_with(&pdf.pages()[0], None, false, max).is_none());
+            assert!(rasterize_limited(&pdf.pages()[0], None, false, max).is_none());
             // 遅い環境でも落ちないよう、余裕を大きく取る。
             assert!(t.elapsed() < std::time::Duration::from_secs(10), "期限で打ち切られる: {:?}", t.elapsed());
             assert!(rasterize_page(&pdf.pages()[1], None, false).is_some(), "同じ文書の普通のページは描ける");
@@ -1000,6 +1041,44 @@ mod tests {
             b"0 0 1 1 re f",
         );
         assert_times_out("/Pattern << /P 7 0 R >>", b"/Pattern cs /P scn 0 0 100 100 re f", vec![pattern]);
+    }
+
+    #[test]
+    fn over_limit_pdf_is_not_tried_again_until_it_changes() {
+        let mut bytes = b"over_limit_pdf_is_not_tried_again".repeat(1000);
+        let runs = std::cell::Cell::new(0);
+        let run = |bytes: &[u8], slot, exceeded| {
+            skip_known_over_limit(bytes, slot, || {
+                runs.set(runs.get() + 1);
+                ((), exceeded)
+            })
+        };
+        assert!(run(&bytes, 0, true).is_none());
+        assert!(run(&bytes, 0, false).is_none(), "覚えているので実行しない");
+        assert_eq!(runs.get(), 1);
+        assert!(run(&bytes, 1, false).is_some(), "別のページは影響を受けない");
+        assert!(run(&bytes, OPEN_SLOT, false).is_some(), "開く処理も影響を受けない");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        assert!(run(&bytes, 0, false).is_some(), "中身が変わったら再挑戦する");
+        assert!(run(&bytes, 0, false).is_some(), "上限内のものは毎回実行する");
+        assert_eq!(runs.get(), 5);
+        // 短いファイルでも範囲外にならない。
+        for n in [0, 1, 4095, 4096, 4097, 5000] {
+            content_key(&vec![0; n]);
+        }
+    }
+
+    #[test]
+    fn bomb_page_is_remembered_but_other_pages_still_work() {
+        let dict = "/Width 60000 /Height 60000 /ColorSpace /DeviceRGB /BitsPerComponent 8";
+        let path = write_temp("remembered.pdf", &test_pdf::image_page(dict, &[0; 100], DRAW_SLOW, (100, 100), ""));
+        for _ in 0..2 {
+            assert!(load_first_page_image(&path).is_none());
+        }
+        // 同じパスに正常なPDFを置き直したら、すぐサムネが出る。
+        std::fs::write(&path, test_pdf::vector_pages(1, 100, 100)).unwrap();
+        assert!(load_first_page_image(&path).is_some());
     }
 
     #[test]

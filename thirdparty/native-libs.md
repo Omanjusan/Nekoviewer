@@ -803,6 +803,12 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - ライセンス: CC0-1.0（表示の義務は無いが、出所の記録として載せる。本文は <https://creativecommons.org/publicdomain/zero/1.0/legalcode>）
 - 組み込み方法: (PDFの CMYK・Lab・JPEG 2000 の色変換に使う)
 
+### hayro-syntax 0.10.0（改変して同梱）
+
+- 取得元: <https://github.com/LaurenzV/hayro>（crates.io の hayro-syntax 0.10.0）
+- ライセンス: Apache-2.0 OR MIT（本文は上記の Rust crates 節と `local/hayro-syntax/LICENSE-*` を参照）
+- 改変: 細工されたPDFによるメモリ枯渇と終わらない描画を防ぐ上限を追加した。変更したファイルの一覧は `local/hayro-syntax/PATCH.md`
+
 ### hayro に含まれる移植コードとデータ
 
 hayro 本体（Apache-2.0 OR MIT）の中に、他のプロジェクトから移植・複製されたコードと、Adobe のデータから作られた表が含まれる。
