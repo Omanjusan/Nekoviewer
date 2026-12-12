@@ -557,8 +557,10 @@ pub(crate) fn rasterize_page(page: &hayro::hayro_syntax::page::Page<'_>, target:
     rasterize_page_with(page, target, fit, Limits::default())
 }
 
-/// `rasterize_page` の本体。展開サイズか画像の画素数が上限（`Limits`）を超えたら、ページごと失敗にする
+/// `rasterize_page` の本体。展開サイズ・画像の画素数・時間が上限（`Limits`）を超えたら、ページごと失敗にする
 /// （hayro は超えた画像だけを飛ばして描くので、欠けたページを成功として見せないため）。
+/// 時間切れは巻き戻しで抜けてくるので、`scoped` の中の `catch_unwind` で受ける。高速経路で時間切れになった場合も
+/// 描画経路へ進むが、期限は共通なので、最初の確認ですぐ抜ける。
 fn rasterize_page_with(page: &hayro::hayro_syntax::page::Page<'_>, target: Option<(u32, u32)>, fit: bool, max: Limits) -> Option<PageRaster> {
     let (raster, exceeded) = limits::scoped(max, || {
         let fast = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_fast_page(page))).ok().flatten();
@@ -568,7 +570,7 @@ fn rasterize_page_with(page: &hayro::hayro_syntax::page::Page<'_>, target: Optio
         render_page(page, target, fit).map(PageRaster::Rendered)
     });
     if exceeded {
-        crate::log_perf!("[perf/open] PDF 展開サイズか画像の画素数の上限を超えた（このページは失敗扱い）");
+        crate::log_perf!("[perf/open] PDF 展開サイズ・画像の画素数・時間のどれかの上限を超えた（このページは失敗扱い）");
         return None;
     }
     raster
@@ -908,7 +910,7 @@ mod tests {
     const DRAW_SLOW: &str = "1 0 0 rg 100 0 0 100 0 0 cm /Im0 Do";
 
     fn small_limits() -> Limits {
-        Limits { max_stream_bytes: 100_000, max_total_bytes: 1_000_000, max_image_pixels: 1_000_000 }
+        Limits { max_stream_bytes: 100_000, max_total_bytes: 1_000_000, max_image_pixels: 1_000_000, ..Limits::default() }
     }
 
     #[test]
@@ -945,6 +947,59 @@ mod tests {
             assert!(rasterize_page_with(page, None, false, small_limits()).is_none(), "2回目も白紙の成功にならない");
         }
         assert!(rasterize_page(page, None, false).is_some(), "上限内なら同じ文書で描ける");
+    }
+
+    /// ストリームのオブジェクト本体。
+    fn stream_obj(dict: &str, data: &[u8]) -> Vec<u8> {
+        let mut v = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        v.extend_from_slice(data);
+        v.extend_from_slice(b"\nendstream");
+        v
+    }
+
+    /// 終わらない描画が、期限で打ち切られて失敗になること。同じスレッド・同じ文書でその後も使えること。
+    fn assert_times_out(resources: &str, content: &[u8], extra: Vec<Vec<u8>>) {
+        let mut objs = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << {resources} >> >>").into_bytes(),
+            stream_obj("", content),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 6 0 R >>".to_vec(),
+            stream_obj("", b"0 0 10 10 re f"),
+        ];
+        objs.extend(extra);
+        let pdf = open_pdf(test_pdf::build(&objs).into()).unwrap();
+        let max = Limits { max_time: std::time::Duration::from_millis(200), ..Limits::default() };
+        for _ in 0..2 {
+            let t = std::time::Instant::now();
+            assert!(rasterize_page_with(&pdf.pages()[0], None, false, max).is_none());
+            // 遅い環境でも落ちないよう、余裕を大きく取る。
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "期限で打ち切られる: {:?}", t.elapsed());
+            assert!(rasterize_page(&pdf.pages()[1], None, false).is_some(), "同じ文書の普通のページは描ける");
+        }
+    }
+
+    #[test]
+    fn exponentially_nested_forms_time_out() {
+        // 各段が次の段を2回呼ぶ。40段で 2^40 回。
+        let mut forms: Vec<Vec<u8>> = (0..40)
+            .map(|i| stream_obj(
+                &format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /X {} 0 R >> >>", 8 + i),
+                b"/X Do /X Do",
+            ))
+            .collect();
+        forms.push(stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", b"0 0 1 1 re f"));
+        assert_times_out("/XObject << /X 7 0 R >>", b"/X Do", forms);
+    }
+
+    #[test]
+    fn tiling_pattern_with_endless_copies_times_out() {
+        // 1枚が巨大で間隔が狭い模様は、重なりを描くために膨大な回数の繰り返しになる。
+        let pattern = stream_obj(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1000000000 1000000000] /XStep 1 /YStep 1 /Resources << >>",
+            b"0 0 1 1 re f",
+        );
+        assert_times_out("/Pattern << /P 7 0 R >>", b"/Pattern cs /P scn 0 0 100 100 re f", vec![pattern]);
     }
 
     #[test]

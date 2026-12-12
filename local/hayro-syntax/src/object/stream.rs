@@ -186,6 +186,7 @@ impl<'a> Stream<'a> {
             return Err(DecodeFailure::StreamDecode);
         }
 
+        limits::check_time();
         // Callers allocate based on these dimensions, even if the stream itself is tiny.
         limits::check_image(image_params.width, image_params.height)
             .ok_or(DecodeFailure::ImageDecode)?;

@@ -4,6 +4,7 @@
 pub mod ops;
 
 use crate::content::ops::TypedInstruction;
+use crate::limits;
 use crate::object;
 use crate::object::dict::InlineImageDict;
 use crate::object::name::{Name, skip_name_like};
@@ -106,6 +107,7 @@ impl<'a> UntypedIter<'a> {
     /// Return the next instruction.
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<Instruction<'_, 'a>> {
+        limits::check_time_for_instruction();
         self.stack.clear();
 
         let operator = read_instruction(&mut self.reader, &mut self.stack)?;
