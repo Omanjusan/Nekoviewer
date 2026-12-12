@@ -567,6 +567,24 @@ impl NekoviewApp {
             let mut viewer_guard = self.viewer.lock().unwrap();
             let mut page_cache_guard = self.page_cache.lock().unwrap();
             let mut cfg_guard = self.viewer_cfg.lock().unwrap();
+            if let Some(viewer) = viewer_guard.as_mut() {
+                // 失敗したのが今の世代（作り直し中ならその世代も）のページだけを渡す。
+                let generations = [Some(self.active_decode_generation), self.preparing_decode_generation];
+                let failed = viewer
+                    .visible_original_indices()
+                    .into_iter()
+                    .filter(|&page_index| {
+                        generations.into_iter().flatten().any(|generation| {
+                            self.failed_loads.contains(&crate::decode_jobs::DecodeJobKey {
+                                archive_path: viewer.archive_path().clone(),
+                                page_index,
+                                generation,
+                            })
+                        })
+                    })
+                    .collect();
+                viewer.set_failed_pages(failed);
+            }
             match viewer_guard.as_mut() {
                 Some(viewer) => viewer.show(
                     ui,

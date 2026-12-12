@@ -678,6 +678,8 @@ pub struct ViewerState {
     /// thumbbar_missing_indices が毎フレーム同じエントリを再要求し、
     /// デコードワーカーが失敗デコードを永久に繰り返す（破損画像等への保険）。
     thumb_failed: HashSet<usize>,
+    /// 読み込みに失敗した表示中のページ（original_index）。描画の直前に、持ち主が `set_failed_pages` で毎フレーム入れる。
+    failed_pages: Vec<usize>,
     /// サムネイルバー自動非表示用: ポインターが最後にバー上にあった（または表示を強制した）時刻。バーを出てからの待機時間の起点。
     thumbbar_last_activity: Instant,
     /// サムネイルバーを最後にセンタリングした spread_lo。ページが実際に変わった
@@ -842,12 +844,61 @@ pub struct ViewerState {
     title_band_shown: bool,
 }
 
+/// 横に並ぶページの数。
+fn spots_per_row(mode: PageMode) -> f32 {
+    if mode == PageMode::Single { 1.0 } else { 2.0 }
+}
+
 impl ViewerState {
     // ── 読み取り専用アクセサ ─────────────────────────────────────────────────
     pub fn archive_path(&self) -> &PathBuf { &self.archive_path }
     pub fn entries(&self) -> &[ViewerEntry] { &self.entries }
     pub fn is_raw_file(&self) -> bool { self.is_raw_file }
     pub fn is_virtual_book(&self) -> bool { self.is_virtual_book }
+
+    /// 表示中のページのうち、読み込みに失敗したものを渡す（空白のままにせず、その旨を出すため）。
+    pub fn set_failed_pages(&mut self, pages: Vec<usize>) {
+        self.failed_pages = pages;
+    }
+
+    /// 読み込みに失敗したページの場所に、その旨を重ねて描く。見開きは失敗した側だけ。
+    /// 以前の画像がまだ出ているページ（作り直しだけが失敗した）には出さない。
+    /// `rating_band` は最終ページの評価の帯（出ていれば）。中央で重なるので、その上に出す。
+    fn paint_failed_pages(&self, painter: &egui::Painter, frame: &RenderFrame, area: egui::Rect, rating_band: Option<egui::Rect>) {
+        let failed = |tex: &Option<egui::TextureHandle>, i: i32| {
+            tex.is_none()
+                && usize::try_from(i).ok().and_then(|i| self.entries.get(i)).is_some_and(|e| self.failed_pages.contains(&e.original_index))
+        };
+        let (lo, hi) = (failed(&frame.tex_lo, frame.current_lo), failed(&frame.tex_hi, frame.current_lo + 1));
+        let y = rating_band.map_or(area.center().y, |band| band.top() - 40.0);
+        let spots: Vec<egui::Pos2> = match frame.page_mode {
+            PageMode::Single => lo.then(|| egui::pos2(area.center().x, y)).into_iter().collect(),
+            PageMode::SpreadLeft | PageMode::SpreadRight => {
+                let (left, right) = if frame.page_mode == PageMode::SpreadLeft { (lo, hi) } else { (hi, lo) };
+                // 回転・拡大・原寸では置き場所が変わるので、画面の左右の半分の中央にする（おおよその位置でよい）。
+                let (tex_l, tex_r) = if frame.page_mode == PageMode::SpreadLeft { (&frame.tex_lo, &frame.tex_hi) } else { (&frame.tex_hi, &frame.tex_lo) };
+                let (xl, xr) = if frame.rotation_angle == 0 && !frame.magnifier && !frame.zoom_actual {
+                    let (l, r) = Self::spread_rects(area.size(), area.min, tex_l, tex_r, frame.monitor);
+                    (l.center().x, r.center().x)
+                } else {
+                    (area.left() + area.width() * 0.25, area.left() + area.width() * 0.75)
+                };
+                [(left, egui::pos2(xl, y)), (right, egui::pos2(xr, y))].into_iter().filter(|(f, _)| *f).map(|(_, p)| p).collect()
+            }
+        };
+        for center in spots {
+            let galley = painter.layout(
+                i18n::t().viewer_page_failed().to_owned(),
+                egui::FontId::proportional(16.0),
+                egui::Color32::from_gray(210),
+                (area.width() / spots_per_row(frame.page_mode) - 32.0).max(60.0),
+            );
+            // 回転・拡大中の見開きでは隣のページに重なることがあるので、下地を敷いて読めるようにする。
+            let rect = egui::Rect::from_center_size(center, galley.size());
+            painter.rect_filled(rect.expand2(egui::vec2(12.0, 8.0)), 4.0, egui::Color32::from_black_alpha(170));
+            painter.galley(rect.min, galley, egui::Color32::from_gray(210));
+        }
+    }
 
     /// フェーズ6: 現在表示中のページ(見開き時は2枚)の original_index を返す。
     pub fn visible_original_indices(&self) -> Vec<usize> {
@@ -1074,6 +1125,7 @@ impl ViewerState {
             thumb_textures: HashMap::new(),
             thumb_pending: HashSet::new(),
             thumb_failed: HashSet::new(),
+            failed_pages: Vec::new(),
             thumbbar_last_activity: Instant::now(),
             thumbbar_scrolled_lo: None,
             spread_actual_scrolled_lo: None,
@@ -1205,6 +1257,7 @@ impl ViewerState {
             thumb_textures: HashMap::new(),
             thumb_pending: HashSet::new(),
             thumb_failed: HashSet::new(),
+            failed_pages: Vec::new(),
             thumbbar_last_activity: Instant::now(),
             thumbbar_scrolled_lo: None,
             spread_actual_scrolled_lo: None,
@@ -3810,6 +3863,7 @@ impl ViewerState {
                         self.render_spread(ui, &frame.tex_hi, &frame.tex_lo, self.spread_lo() + 1, self.spread_lo(), frame.monitor, frame.rotation_angle, frame.zoom_actual, &mut double_clicked, &mut single_clicked);
                     }
                 }
+                self.paint_failed_pages(ui.painter(), frame, viewport_rect, rating_rect);
                 // ツールパレットのマス右クリックメニュー展開中の外側クリックは、
                 // メニューを閉じる操作として消費し画像クリックへ伝播させない。
                 if self.tool_palette_menu_open {
@@ -10076,6 +10130,72 @@ mod texture_window_flow_tests {
         let pages = h.textured_pages();
         assert!(pages.contains(&10) && pages.contains(&11), "{pages:?}");
         assert!(pages.len() <= 11, "{pages:?}");
+    }
+}
+
+/// 読み込みに失敗したページの表示。
+#[cfg(test)]
+mod failed_page_tests {
+    use super::*;
+    use crate::cache::{PageCache, PageContent};
+
+    /// 2ページの本を数フレーム描き、「読み込めない」の文の中心X（左→右）を返す。`loaded` は画像が届いているページ。
+    fn message_positions(mode: PageMode, loaded: &[usize], failed: &[usize]) -> Vec<f32> {
+        let path = PathBuf::from("book.zip");
+        let mut cache = PageCache::new(64 << 20, 0);
+        for &i in loaded {
+            let img = image::RgbaImage::from_pixel(60, 90, image::Rgba([200, 200, 200, 255]));
+            cache.insert(path.clone(), i, 0, PageContent::Static(img), &path, 0);
+        }
+        let entries = (0..2)
+            .map(|i| crate::fs::archive::ImageEntry { display_name: format!("{i}.png"), entry_name: format!("{i}.png"), date_key: 0, stored_index: i })
+            .collect();
+        let mut viewer = ViewerState::from_image_entries(path, entries, [None; 4], None, false);
+        viewer.page_mode = mode;
+        let (ctx, mut cfg, keymap) = (egui::Context::default(), ViewerConfig::default(), Keymap::default());
+        let mut out = Vec::new();
+        for n in 0..40 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0))),
+                time: Some(1.0 + n as f64 * 0.016),
+                max_texture_side: Some(8192),
+                ..Default::default()
+            };
+            viewer.set_failed_pages(failed.to_vec());
+            let output = ctx.run_ui(raw, |ui| {
+                viewer.show(ui, &mut cache, 0, None, &mut cfg, &keymap, false, false);
+            });
+            out = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == i18n::t().viewer_page_failed() => Some(t.pos.x + t.galley.size().x / 2.0),
+                    _ => None,
+                })
+                .collect();
+        }
+        out.sort_by(f32::total_cmp);
+        out
+    }
+
+    #[test]
+    fn message_is_shown_only_on_failed_pages() {
+        let near = |got: Vec<f32>, want: &[f32]| {
+            assert_eq!(got.len(), want.len(), "{got:?}");
+            assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 10.0), "{got:?} {want:?}");
+        };
+        near(message_positions(PageMode::Single, &[], &[0]), &[500.0]);
+        near(message_positions(PageMode::Single, &[], &[]), &[]); // 読み込み中
+        near(message_positions(PageMode::Single, &[0], &[0]), &[]); // 以前の画像が出ている
+        near(message_positions(PageMode::Single, &[], &[1]), &[]); // 見えていないページ
+        // 左開きは1ページ目が左、右開きは1ページ目が右。
+        let left = message_positions(PageMode::SpreadLeft, &[1], &[0]);
+        assert!(left.len() == 1 && left[0] < 480.0, "{left:?}");
+        let right = message_positions(PageMode::SpreadRight, &[1], &[0]);
+        assert!(right.len() == 1 && right[0] > 520.0, "{right:?}");
+        assert!((left[0] + right[0] - 1000.0).abs() < 2.0, "左右対称の位置: {left:?} {right:?}");
+        let both = message_positions(PageMode::SpreadLeft, &[], &[0, 1]);
+        assert!(both.len() == 2 && both[0] < 480.0 && both[1] > 520.0, "{both:?}");
     }
 }
 

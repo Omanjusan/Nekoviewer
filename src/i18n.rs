@@ -2943,6 +2943,15 @@ impl Lang {
         }
     }
 
+    /// ビューアー: 読み込みに失敗したページの場所に出す。
+    pub fn viewer_page_failed(self) -> &'static str {
+        match self {
+            Lang::Japanese => "このページを読み込めない",
+            Lang::English  => "This page could not be loaded",
+            Lang::Chinese  => "无法加载此页面",
+        }
+    }
+
     /// 詳細モード: しおりのページの印。
     pub fn detail_mode_bookmark(self) -> &'static str {
         match self {
