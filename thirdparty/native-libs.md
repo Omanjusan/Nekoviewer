@@ -1,6 +1,6 @@
 ## ネイティブライブラリのライセンス
 
-以下はCargoのメタデータに含まれない、または他クレートに同梱されているCライブラリの表記です。
+以下はCargoのメタデータに含まれない、または他クレートに同梱されているCライブラリ・フォントなどのデータ・移植コードの表記です。
 
 ### dav1d
 
@@ -802,3 +802,165 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - 取得元: CGATS001Compat-v2-micro・ProPhoto-v2-micro は <https://github.com/saucecontrol/Compact-ICC-Profiles>、LAB は hayro の作者が lcms で生成
 - ライセンス: CC0-1.0（表示の義務は無いが、出所の記録として載せる。本文は <https://creativecommons.org/publicdomain/zero/1.0/legalcode>）
 - 組み込み方法: (PDFの CMYK・Lab・JPEG 2000 の色変換に使う)
+
+### hayro に含まれる移植コードとデータ
+
+hayro 本体（Apache-2.0 OR MIT）の中に、他のプロジェクトから移植・複製されたコードと、Adobe のデータから作られた表が含まれる。
+crate の配布物には出所の一覧が入っていないため、上流のリポジトリとソースのコメントをもとにここへ載せる。hayro を更新したときは見直すこと。
+
+| 出所 | 使われている所 | ライセンス |
+| --- | --- | --- |
+| [Apache PDFBox](https://github.com/apache/pdfbox) | 標準フォントの符号化表、PDFの辞書キーの一覧、グリフ名の追加分 | Apache-2.0 |
+| [pdf.js](https://github.com/mozilla/pdf.js)（Copyright 2012 Mozilla Foundation ほか） | CalRGB / CalGray の変換、AES・MD5・SHA・RC4 など | Apache-2.0 |
+| [png crate](https://github.com/image-rs/image-png) | PNG predictor の復元 | MIT OR Apache-2.0 |
+| [OpenJPEG](https://github.com/uclouvain/openjpeg) | JPEG 2000 の Lab の正規化、高速経路の考え方 | BSD-2-Clause |
+| [Adobe Glyph List](https://github.com/adobe-type-tools/agl-aglfn) | グリフ名と文字の対応表（Zapf Dingbats の表も同じ条件。Copyright 2002, 2010 Adobe Systems Incorporated） | BSD-3-Clause |
+| Adobe Core 14 AFM Files | 標準14書体の字幅の表（必要な値だけを取り出した形に変換されている） | 下記の独自条件 |
+
+Apache-2.0 の本文は上記の Rust crates 節を参照。
+
+#### hayro NOTICE.md（出所の記述部分）
+
+```text
+The following parts of code have been adapted/translated from [PDFBox](https://github.com/apache/pdfbox), available 
+under the Apache 2.0 license.
+ - The encoding maps for some of the standard fonts.
+ - The list of common dictionary keys.
+
+The following parts of code have been adapted/translated from [pdf.js](https://github.com/mozilla/pdf.js), available
+under the Apache 2.0 license:
+- The CalRGB and CalGray conversion code.
+- The flate decoder.
+- The implementation of AES, MD5, SHA and RC4.
+
+The following parts of code have been copied from the [png crate](https://github.com/image-rs/image-png), available under the Apache 2.0:
+- Decoding of PNG predictors.
+```
+
+#### Apache PDFBox NOTICE（関係する部分）
+
+```text
+Apache PDFBox
+Copyright 2014 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+Based on source code originally developed in the PDFBox and 
+FontBox projects.
+
+Copyright (c) 2002-2007, www.pdfbox.org
+
+Based on source code originally developed in the PaDaF project.
+Copyright (c) 2010 Atos Worldline SAS
+
+Includes the Adobe Glyph List
+Copyright 1997, 1998, 2002, 2007, 2010 Adobe Systems Incorporated.
+
+Includes the Zapf Dingbats Glyph List
+Copyright 2002, 2010 Adobe Systems Incorporated.
+```
+
+#### OpenJPEG LICENSE
+
+```text
+/*
+ * The copyright in this software is being made available under the 2-clauses 
+ * BSD License, included below. This software may be subject to other third 
+ * party and contributor rights, including patent rights, and no such rights
+ * are granted under this license.
+ *
+ * Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium
+ * Copyright (c) 2002-2014, Professor Benoit Macq
+ * Copyright (c) 2003-2014, Antonin Descampe
+ * Copyright (c) 2003-2009, Francois-Olivier Devaux
+ * Copyright (c) 2005, Herve Drolon, FreeImage Team
+ * Copyright (c) 2002-2003, Yannick Verschueren
+ * Copyright (c) 2001-2003, David Janssens
+ * Copyright (c) 2011-2012, Centre National d'Etudes Spatiales (CNES), France 
+ * Copyright (c) 2012, CS Systemes d'Information, France
+ *
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS `AS IS'
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+#### Adobe Glyph List
+
+```text
+Copyright 1997, 1998, 2002, 2007, 2010 Adobe Systems Incorporated.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or
+without modification, are permitted provided that the
+following conditions are met:
+
+Redistributions of source code must retain the above
+copyright notice, this list of conditions and the following
+disclaimer.
+
+Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following
+disclaimer in the documentation and/or other materials
+provided with the distribution.
+
+Neither the name of Adobe Systems Incorporated nor the names
+of its contributors may be used to endorse or promote
+products derived from this software without specific prior
+written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+#### Adobe Core 14 AFM Files（MustRead.html）
+
+```text
+Courier: Copyright (c) 1989, 1990, 1991, 1992, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+Courier-Bold: Copyright (c) 1989, 1990, 1991, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+Courier-Oblique: Copyright (c) 1989, 1990, 1991, 1992, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+Courier-BoldOblique: Copyright (c) 1989, 1990, 1991, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+Helvetica: Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+Helvetica-Bold: Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+Helvetica-Oblique: Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+Helvetica-BoldOblique: Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+Times-Roman: Copyright (c) 1985, 1987, 1989, 1990, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+Times-Bold: Copyright (c) 1985, 1987, 1989, 1990, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+Times-Italic: Copyright (c) 1985, 1987, 1989, 1990, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+Times-BoldItalic: Copyright (c) 1985, 1987, 1989, 1990, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+Symbol: Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated. All rights reserved.
+ZapfDingbats: Copyright (c) 1985, 1987, 1988, 1989, 1997 Adobe Systems Incorporated. All Rights Reserved.
+
+This file and the 14 PostScript(R) AFM files it accompanies may be used, copied, and distributed for any purpose and without charge, with or without modification, provided that all copyright notices are retained; that the AFM files are not distributed without this file; that all modifications to this file or any of the AFM files are prominently noted in the modified file(s); and that this paragraph is not modified. Adobe Systems has no responsibility or obligation to support the use of the AFM files.
+```
