@@ -468,7 +468,7 @@ for these implementations of WebM shall terminate as of the date such
 litigation is filed.
 ```
 
-### zstd 1.5.7
+### zstd 1.6.0
 
 - 取得元: <https://github.com/facebook/zstd>
 - ライセンス: BSD-3-Clause（zstdはBSD-3-ClauseとGPL-2.0のデュアルライセンス。BSD-3-Clauseを選択）
