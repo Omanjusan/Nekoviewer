@@ -14,6 +14,7 @@ v.1.1.0
 | `.tar` / `.cbt`（無圧縮） | feature `fmt-tar`。中央ディレクトリを持たないため全体走査し、一括展開して保持する | `tar` | MIT OR Apache-2.0 |
 | `.tar.gz` / `.tgz`（gzip） | feature `fmt-tar`。マジック `1F 8B` を検出し、tar読み込み前に透過解凍する | `flate2` | MIT OR Apache-2.0 |
 | `.tar.zst` / `.tzst`（zstd） | feature `tar-zstd`（`fmt-tar` を暗黙有効化）。マジック `28 B5 2F FD` を検出し透過解凍する。純Rust実装でC依存なし | `ruzstd` | MIT |
+| `.pdf` | 常時有効。1ページ＝1画像の仮想アーカイブとして開く。全面画像のページは画像を取り出し、それ以外は表示サイズで描画する。パスワードが必要なPDF・アーカイブ内のPDFは非対応（[features/pdf.md](features/pdf.md)） | `hayro` | MIT OR Apache-2.0（同梱のフォント・CMap: BSD-3-Clause、ICC プロファイル: CC0-1.0） |
 | `.tar.xz`（未実装・枠のみ） | feature `tar-xz`（default-off）。liblzma（C依存）が必要なため現状デコード未実装 | - | - |
 
 ## 画像

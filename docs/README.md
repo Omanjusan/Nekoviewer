@@ -38,6 +38,7 @@
 - [features/main-tag-search.md](features/main-tag-search.md) — 主要タグ検索（右クリックのワンアクション検索・取得状況の表示）と、右クリックメニューのテーマ分け
 - [features/explorer-view-modes.md](features/explorer-view-modes.md) — エクスプローラーの表示モード（カード／リスト）と選択の規則、手動テスト手順
 - [features/detail-mode.md](features/detail-mode.md) — 詳細モード（カード1行の帯＋3ペインで1アーカイブにフォーカス。内部サムネ・しおり・ページ指定で開く・メタの統合表）、手動テスト手順
+- [features/pdf.md](features/pdf.md) — PDFの閲覧（画像の取り出しと描画の二段構え・描画の大きさ・フォント・計測結果）、手動テスト手順
 - [features/tag-panel-edit-view.md](features/tag-panel-edit-view.md) — タグ部分の編集モード・閲覧モード（絞り込み・折りたたみ・件数・簡易／詳細・カテゴリの表示／非表示）、手動テスト手順
 - [features/duplicate-marker.md](features/duplicate-marker.md) — 重複マーカー（同じ内容のファイルの警告）と類似ファイル一覧・完全比較、手動テスト手順
 - [features/list-attr-column.md](features/list-attr-column.md) — リストの「エラー列」「属性列」（固定スロット）と、★・訪問回数の＋－編集（ロック付き）、手動テスト手順

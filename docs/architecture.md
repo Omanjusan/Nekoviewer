@@ -136,7 +136,8 @@ Reader ウィンドウの描画と入力処理。`ViewerState` 構造体。
 - `dir.rs`：ディレクトリスキャン・ファイル種別判定（archive か raw image か）
 - `archive/`：アーカイブ抽象化層。`mod.rs` がフォーマット判定に基づき `zip.rs`/`sevenz.rs`/
   `tar.rs` へディスパッチする。共通のメモリ見積もりロジック・`decode.rs`（画像バイト列デコード）・
-  `detect.rs`（マジックバイト判定）もここ
+  `detect.rs`（マジックバイト判定）もここ。`pdf.rs` は単体PDFをページ列として扱う
+  （[features/pdf.md](features/pdf.md)）
 - `mount.rs`：GVFS SMB マウント・ローカルドライブ一覧取得
 
 ### anim.rs
