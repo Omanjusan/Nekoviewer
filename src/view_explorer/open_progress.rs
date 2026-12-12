@@ -11,6 +11,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use crate::fs::archive::pdf::PdfOpenError;
 use crate::fs::archive::{self, ArchiveMemoryCheck, ArchiveOpenProgress, ImageEntry};
 use crate::neko_dir::{DetailFlag, SourceRating};
 
@@ -31,7 +32,8 @@ pub enum OpenPollResult {
     /// 読み込み・見積もり完了。有効な画像アーカイブだった。
     Ready { entries: Vec<ImageEntry>, check: ArchiveMemoryCheck, detail: DetailFlag, rating: SourceRating },
     /// 読み込み完了したが画像が1件も無かった（無効アーカイブ扱い）。
-    Empty,
+    /// `pdf_error` は、PDFを開けなかった場合の理由（PDFでなければ None）。
+    Empty { pdf_error: Option<PdfOpenError> },
     /// ユーザーがキャンセルした。
     Cancelled,
 }
@@ -64,7 +66,7 @@ pub(super) struct OpenTrace {
 
 enum WorkerOutcome {
     Cancelled,
-    Empty,
+    Empty { pdf_error: Option<PdfOpenError> },
     Ready { entries: Vec<ImageEntry>, check: ArchiveMemoryCheck, detail: DetailFlag, rating: SourceRating },
 }
 
@@ -105,7 +107,10 @@ impl PendingOpen {
             let list_ms = t_list.elapsed().as_secs_f64() * 1000.0;
             let outcome = match listed {
                 None => WorkerOutcome::Cancelled,
-                Some(entries) if entries.is_empty() => WorkerOutcome::Empty,
+                // PDFの失敗理由の調べ直しはファイルの読み込みと解析を伴うので、UIスレッドに回さずここで済ませる。
+                Some(entries) if entries.is_empty() => {
+                    WorkerOutcome::Empty { pdf_error: archive::pdf::open_failure(&worker_path) }
+                }
                 Some(_entries) if worker_cancel.load(Ordering::Relaxed) => WorkerOutcome::Cancelled,
                 Some(entries) => {
                     *worker_progress.lock().unwrap() = Some(ArchiveOpenPhase::Estimating);
@@ -160,7 +165,7 @@ impl PendingOpen {
     /// 完了しているかを確認する。まだなら`Pending`を返す（毎フレーム呼んでよい）。
     pub fn poll(&mut self) -> OpenPollResult {
         match self.result_rx.try_recv() {
-            Ok(WorkerOutcome::Empty) => OpenPollResult::Empty,
+            Ok(WorkerOutcome::Empty { pdf_error }) => OpenPollResult::Empty { pdf_error },
             Ok(WorkerOutcome::Ready { entries, check, detail, rating }) => OpenPollResult::Ready { entries, check, detail, rating },
             Ok(WorkerOutcome::Cancelled) => {
                 if self.cancelled_by_user {
@@ -168,11 +173,11 @@ impl PendingOpen {
                 } else {
                     // コールバックがfalseを返す経路は現状キャンセルのみだが、
                     // 将来の拡張に備えて非キャンセル終了もCancelled扱いにせず無効アーカイブに倒す。
-                    OpenPollResult::Empty
+                    OpenPollResult::Empty { pdf_error: None }
                 }
             }
             Err(mpsc::TryRecvError::Empty) => OpenPollResult::Pending,
-            Err(mpsc::TryRecvError::Disconnected) => OpenPollResult::Empty,
+            Err(mpsc::TryRecvError::Disconnected) => OpenPollResult::Empty { pdf_error: None },
         }
     }
 }
@@ -208,14 +213,14 @@ impl super::NekoviewApp {
             OpenPollResult::Cancelled => {
                 self.pending_open = None;
             }
-            OpenPollResult::Empty => {
+            OpenPollResult::Empty { pdf_error } => {
                 let path = self.pending_open.take().expect("pending_open just polled").path;
                 self.mark_archive_invalid(&path);
                 let name = super::panels::truncate_filename(&path);
-                // PDFは、開けなかった理由（暗号化／壊れている）でトーストを分ける。失敗時だけ読み直す。
-                let msg = match archive::pdf::open_failure(&path) {
-                    Some(archive::pdf::PdfOpenError::Encrypted) => pdf_encrypted_unsupported_text(&name),
-                    Some(archive::pdf::PdfOpenError::Invalid) => pdf_invalid_text(&name),
+                // PDFは、開けなかった理由（暗号化／壊れている）でトーストを分ける。理由はワーカーが調べ済み。
+                let msg = match pdf_error {
+                    Some(PdfOpenError::Encrypted) => pdf_encrypted_unsupported_text(&name),
+                    Some(PdfOpenError::Invalid) => pdf_invalid_text(&name),
                     None => crate::i18n::t().invalid_zip(&name),
                 };
                 self.set_toast(msg);
@@ -367,4 +372,47 @@ fn pdf_invalid_text(name: &str) -> String {
         crate::i18n::Lang::English => format!("\"{name}\" could not be read as a PDF. It may be damaged"),
         crate::i18n::Lang::Chinese => format!("「{name}」无法作为PDF读取，文件可能已损坏"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// オープンのワーカーを動かし、「画像なし」で終わったときのPDFの失敗理由を返す。
+    fn empty_reason(path: PathBuf) -> Option<PdfOpenError> {
+        let budget = MemoryBudgetParams {
+            cache_budget_bytes: 1 << 30,
+            anim_ring_bounds: (2, 2),
+            max_decode_edge: 1920,
+            file_budget_bytes: 1 << 30,
+        };
+        let mut pending = PendingOpen::spawn(path, budget);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            match pending.poll() {
+                OpenPollResult::Pending => {
+                    assert!(std::time::Instant::now() < deadline, "ワーカーが終わらない");
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+                OpenPollResult::Empty { pdf_error } => return pdf_error,
+                _ => panic!("画像なしで終わるはず"),
+            }
+        }
+    }
+
+    #[test]
+    fn worker_reports_why_a_pdf_could_not_be_opened() {
+        let enc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pdf/enc_user.pdf");
+        assert_eq!(empty_reason(enc), Some(PdfOpenError::Encrypted));
+
+        let dir = std::env::temp_dir().join(format!("neko_open_progress_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf = dir.join("broken.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7\nthis is not a pdf body\n").unwrap();
+        let zip = dir.join("broken.zip");
+        std::fs::write(&zip, b"not a zip").unwrap();
+        let got = (empty_reason(pdf), empty_reason(zip));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got, (Some(PdfOpenError::Invalid), None));
+    }
 }

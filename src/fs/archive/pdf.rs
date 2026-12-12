@@ -47,10 +47,23 @@ pub(crate) fn open_pdf(bytes: Arc<[u8]>) -> Result<Pdf, PdfOpenError> {
 /// `read_shared` で読んだバイト列からPDFを開く。開いた文書が `SharedBytes` を保持する。
 pub(crate) fn open_shared(bytes: Arc<SharedBytes>) -> Result<Pdf, PdfOpenError> {
     let data: PdfData = bytes.into();
-    match Pdf::new(data) {
-        Ok(pdf) => Ok(pdf),
-        Err(LoadPdfError::Decryption(_)) => Err(PdfOpenError::Encrypted),
-        Err(LoadPdfError::Invalid) => Err(PdfOpenError::Invalid),
+    guard_open(|| Pdf::new(data))
+}
+
+/// PDFの解析を実行し、失敗理由に直す。解析中のパニックは、壊れたPDF（`Invalid`）として扱う。
+///
+/// `Pdf::new` は xref とページ一覧まで全部作るので、開いた後の `pages()` は参照を返すだけになる。
+/// パニックで壊れうるのは作りかけの文書だけで、それは捨てるので `AssertUnwindSafe` で包んでよい。
+/// メモリ確保の失敗はパニックではなくプロセスの異常終了なので、ここでは防げない。
+fn guard_open<T>(parse: impl FnOnce() -> Result<T, LoadPdfError>) -> Result<T, PdfOpenError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(parse)) {
+        Ok(Ok(pdf)) => Ok(pdf),
+        Ok(Err(LoadPdfError::Decryption(_))) => Err(PdfOpenError::Encrypted),
+        Ok(Err(LoadPdfError::Invalid)) => Err(PdfOpenError::Invalid),
+        Err(_) => {
+            crate::log_perf!("[perf/open] PDF 解析でパニック（壊れたPDFとして扱う）");
+            Err(PdfOpenError::Invalid)
+        }
     }
 }
 
@@ -62,6 +75,7 @@ fn open_pdf_path(path: &Path) -> Result<(Arc<[u8]>, Pdf), PdfOpenError> {
 }
 
 /// 開けなかったPDFの理由を調べ直す（一覧が空だったときのトースト用。失敗時だけ呼ぶので読み直しは許容）。
+/// ファイルの読み込みと解析をするので、UIスレッドからは呼ばない。
 /// 開ける・PDFでない場合は None。
 pub fn open_failure(path: &Path) -> Option<PdfOpenError> {
     if super::detect::detect_format(path) != super::ArchiveFormat::Pdf {
@@ -831,6 +845,14 @@ mod tests {
         let path = write_temp("broken.pdf", b"%PDF-1.7\nthis is not a pdf body\n");
         assert!(super::super::list_images(&path).is_empty());
         assert_eq!(open_failure(&path), Some(PdfOpenError::Invalid));
+    }
+
+    #[test]
+    fn panic_while_parsing_is_reported_as_invalid() {
+        // resume_unwind はパニックの表示を出さずに巻き戻す（テスト出力を汚さない）。
+        let r: Result<(), _> = guard_open(|| std::panic::resume_unwind(Box::new("壊れたPDF")));
+        assert_eq!(r, Err(PdfOpenError::Invalid));
+        assert_eq!(guard_open(|| Ok(1)), Ok(1));
     }
 
     fn fixture(name: &str) -> std::path::PathBuf {
