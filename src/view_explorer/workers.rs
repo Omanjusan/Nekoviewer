@@ -247,6 +247,7 @@ impl NekoviewApp {
             (cfg.exif_orientation_enabled, cfg.image_filter)
         };
         let near_unity_skip = self.near_unity_skip_policy();
+        let vector_fit = self.pdf_vector_fit_policy();
         for (visible_order, (orig_i, entry_name, _)) in pages.iter().enumerate() {
             let key = (path.clone(), *orig_i);
             self.pending_loads.lock().unwrap().insert(key);
@@ -261,6 +262,7 @@ impl NekoviewApp {
                     exif_enabled,
                     image_filter,
                     near_unity_skip,
+                    vector_fit,
                     generation: self.decode_generation,
                 },
                 PagePriorityClass::Visible,
@@ -399,6 +401,14 @@ impl NekoviewApp {
     /// P8: 等倍に近い縮小のスキップ条件。設定がONで、かつ通常表示（基準解像度が「ウィンドウ追従」で、
     /// 原寸ズーム・虫眼鏡のどちらでもない）のときだけ Some。原寸・虫眼鏡の目標は上限幅の正方形で
     /// 「ウィンドウに合わせた縮小」ではないため対象外にする。元画像がテクスチャ上限を超えるときは必ず縮小する。
+    /// PDFの描画で、デコード目標を「枠」として扱うか（`LoadRequest::vector_fit`）。
+    /// 虫眼鏡中（拡大しても文字が鮮明なように）と、ウィンドウ追従中（原寸ボタンを除く）は枠に合わせて描く。
+    /// 原寸ボタン・追従OFF（原寸固定）は、原寸（2倍＝144dpi相当）を基準に箱は上限として扱う。
+    fn pdf_vector_fit_policy(&self) -> bool {
+        let cfg = self.viewer_cfg.lock().unwrap();
+        cfg.magnifier_on || (cfg.redecode_on_resize && !cfg.zoom_actual)
+    }
+
     fn near_unity_skip_policy(&self) -> Option<crate::cache::NearUnitySkip> {
         let (enabled, follow_window, zoom_actual, magnifier_on) = {
             let cfg = self.viewer_cfg.lock().unwrap();
@@ -851,6 +861,7 @@ impl NekoviewApp {
                 (cfg.exif_orientation_enabled, cfg.image_filter)
             };
             let near_unity_skip = self.near_unity_skip_policy();
+        let vector_fit = self.pdf_vector_fit_policy();
             let requested_generation = self.preparing_decode_generation
                 .unwrap_or(self.active_decode_generation);
             // submit直後にワーカーが起床できるため、投入順自体も優先順に揃える。
@@ -907,6 +918,7 @@ impl NekoviewApp {
                                 exif_enabled,
                                 image_filter,
                                 near_unity_skip,
+                                vector_fit,
                                 generation: requested_generation,
                             },
                             class,

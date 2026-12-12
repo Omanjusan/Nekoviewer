@@ -396,13 +396,21 @@ pub(crate) fn native_size(page: &hayro::hayro_syntax::page::Page<'_>) -> (u32, u
     (((w * NATIVE_SCALE).round() as u32).max(1), ((h * NATIVE_SCALE).round() as u32).max(1))
 }
 
-/// 描画倍率を決める。表示サイズの指定があれば、その枠にページ全体が収まる倍率（ベクターなので拡大もする）。
-/// 指定なし（原寸）は `NATIVE_SCALE`。どちらもピクセル数の上限と1辺の上限で頭打ちにする（縮小して描画）。
-fn render_scale(dims: (f32, f32), target: Option<(u32, u32)>, max_pixels: f64) -> f32 {
+/// 描画倍率を決める。
+/// - `fit`（ウィンドウ追従・虫眼鏡）: 表示サイズの枠にページ全体が収まる倍率（ベクターなので拡大もする）
+/// - `fit` でない（原寸ボタン・追従OFF・サムネ等）: 原寸 `NATIVE_SCALE`。表示サイズの指定は上限としてだけ使う
+/// - 表示サイズの指定なしは原寸
+///
+/// どれもピクセル数の上限と1辺の上限で頭打ちにする（縮小して描画）。
+fn render_scale(dims: (f32, f32), target: Option<(u32, u32)>, fit: bool, max_pixels: f64) -> f32 {
     let (w, h) = (dims.0.max(1e-3) as f64, dims.1.max(1e-3) as f64);
+    let native = NATIVE_SCALE as f64;
     let mut s = match target {
-        Some((tw, th)) => (tw.max(1) as f64 / w).min(th.max(1) as f64 / h),
-        None => NATIVE_SCALE as f64,
+        Some((tw, th)) => {
+            let box_scale = (tw.max(1) as f64 / w).min(th.max(1) as f64 / h);
+            if fit { box_scale } else { box_scale.min(native) }
+        }
+        None => native,
     };
     if w * h * s * s > max_pixels {
         s = (max_pixels / (w * h)).sqrt();
@@ -411,7 +419,8 @@ fn render_scale(dims: (f32, f32), target: Option<(u32, u32)>, max_pixels: f64) -
     let side = MAX_SIDE as f64 - 1.0;
     s = s.min(side / w).min(side / h);
     // 1px 未満にならないように（極端に細長いページ）。
-    s.max(1.0 / w.min(h)) as f32
+    // hayro は寸法を切り捨てる（`(幅×倍率) as u16`）ので、丸め誤差で1px欠けないよう、ごくわずかに上乗せする。
+    (s.max(1.0 / w.min(h)) * (1.0 + 1e-5)) as f32
 }
 
 /// 埋め込みなしのCJKフォントの代わりに使う、システムのフォント（初回に必要になったときだけ読む）。
@@ -454,13 +463,13 @@ fn interpreter_settings() -> hayro::hayro_interpret::InterpreterSettings {
     }
 }
 
-/// ページを hayro で描画する（白背景）。表示サイズ `target`（None＝原寸）に収まる大きさで描く。
+/// ページを hayro で描画する（白背景）。大きさは `render_scale`（`fit` と表示サイズ `target`）で決める。
 ///
 /// 壊れたPDFで hayro がパニックしても、アプリ全体を落とさずこのページだけ失敗（None）にする。
 /// hayro は unsafe を禁止しており、パニックで壊れうる共有状態は描画ごとに作る `RenderCache` だけなので、
 /// `AssertUnwindSafe` で包んでよい。
-pub(crate) fn render_page(page: &hayro::hayro_syntax::page::Page<'_>, target: Option<(u32, u32)>) -> Option<image::RgbaImage> {
-    let scale = render_scale(page.render_dimensions(), target, max_pixels());
+pub(crate) fn render_page(page: &hayro::hayro_syntax::page::Page<'_>, target: Option<(u32, u32)>, fit: bool) -> Option<image::RgbaImage> {
+    let scale = render_scale(page.render_dimensions(), target, fit, max_pixels());
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let cache = hayro::RenderCache::new();
         let pixmap = hayro::render(
@@ -491,12 +500,12 @@ pub(crate) enum PageRaster {
     Rendered(image::RgbaImage),
 }
 
-pub(crate) fn rasterize_page(page: &hayro::hayro_syntax::page::Page<'_>, target: Option<(u32, u32)>) -> Option<PageRaster> {
+pub(crate) fn rasterize_page(page: &hayro::hayro_syntax::page::Page<'_>, target: Option<(u32, u32)>, fit: bool) -> Option<PageRaster> {
     let fast = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_fast_page(page))).ok().flatten();
     if let Some(img) = fast {
         return Some(PageRaster::Fast(img));
     }
-    render_page(page, target).map(PageRaster::Rendered)
+    render_page(page, target, fit).map(PageRaster::Rendered)
 }
 
 // ---------------------------------------------------------------------------
@@ -860,39 +869,52 @@ mod tests {
     #[test]
     fn render_scale_fits_target_and_respects_caps() {
         // 枠に収まる倍率（拡大もする）。A4(595×842) を 1190×1684 の枠へ → 2倍。
-        let s = render_scale((595.0, 842.0), Some((1190, 1684)), 1e12);
+        let s = render_scale((595.0, 842.0), Some((1190, 1684)), true, 1e12);
         assert!((s - 2.0).abs() < 1e-3);
         // 横長の枠では高さで決まる。
-        let s = render_scale((100.0, 200.0), Some((1000, 400)), 1e12);
+        let s = render_scale((100.0, 200.0), Some((1000, 400)), true, 1e12);
         assert!((s - 2.0).abs() < 1e-3);
         // 原寸は NATIVE_SCALE。
-        assert!((render_scale((100.0, 100.0), None, 1e12) - NATIVE_SCALE).abs() < 1e-6);
+        assert!((render_scale((100.0, 100.0), None, true, 1e12) - NATIVE_SCALE).abs() < 1e-4);
         // ピクセル数の上限で縮小（1万pt四方を原寸 → 上限 1MP なら 1000×1000 程度）。
-        let s = render_scale((10_000.0, 10_000.0), None, 1e6);
+        let s = render_scale((10_000.0, 10_000.0), None, false, 1e6);
         assert!(((10_000.0 * s) - 1000.0).abs() < 1.0);
         // 1辺は u16 に収める（細長いページ）。
-        let s = render_scale((100.0, 100_000.0), Some((100_000, 10_000_000)), 1e18);
+        let s = render_scale((100.0, 100_000.0), Some((100_000, 10_000_000)), true, 1e18);
         assert!(100_000.0 * s <= MAX_SIDE);
+    }
+
+    #[test]
+    fn render_scale_without_fit_uses_native_and_box_as_cap() {
+        // 原寸ボタン・追従OFF: 長辺4000の箱でも原寸(2倍)まで。A4 → 1190×1684。
+        let s = render_scale((595.0, 842.0), Some((4000, 4000)), false, 1e12);
+        assert!((s - NATIVE_SCALE).abs() < 1e-4);
+        // 箱が原寸より小さければ箱に収める（サムネ等）。
+        let s = render_scale((595.0, 842.0), Some((200, 200)), false, 1e12);
+        assert!((842.0 * s - 200.0).abs() < 0.5);
+        // 枠に合わせる指定なら箱いっぱいまで拡大する（虫眼鏡）。
+        let s = render_scale((595.0, 842.0), Some((4000, 4000)), true, 1e12);
+        assert!((842.0 * s - 4000.0).abs() < 0.5);
     }
 
     #[test]
     fn renders_vector_page_with_white_background() {
         // 200×300pt、(10,10)-(110,110) に青系の矩形。2倍で描くと 400×600px。
         let pdf = page_of(test_pdf::vector_pages(1, 200, 300));
-        let img = render_page(&pdf.pages()[0], Some((400, 600))).expect("描画できる");
+        let img = render_page(&pdf.pages()[0], Some((400, 600)), true).expect("描画できる");
         assert_eq!((img.width(), img.height()), (400, 600));
         assert_eq!(img.get_pixel(390, 10).0, [255, 255, 255, 255], "背景は白・不透明");
         // PDFは下が原点。矩形は画像の下側 (20..220, 380..580) に来る。
         let p = img.get_pixel(100, 500).0;
         assert!(p[2] > 150 && p[0] < 100 && p[3] == 255, "矩形の色 {p:?}");
-        assert!(matches!(rasterize_page(&pdf.pages()[0], Some((400, 600))), Some(PageRaster::Rendered(_))));
+        assert!(matches!(rasterize_page(&pdf.pages()[0], Some((400, 600)), true), Some(PageRaster::Rendered(_))));
     }
 
     #[test]
     fn render_downscales_when_over_pixel_cap() {
         let pdf = page_of(test_pdf::vector_pages(1, 1000, 1000));
-        let scale = render_scale(pdf.pages()[0].render_dimensions(), Some((20_000, 20_000)), 4e6);
-        let img = render_page(&pdf.pages()[0], None).unwrap();
+        let scale = render_scale(pdf.pages()[0].render_dimensions(), Some((20_000, 20_000)), true, 4e6);
+        let img = render_page(&pdf.pages()[0], None, true).unwrap();
         // 既定の上限（32MP）以内。
         assert!((img.width() as u64 * img.height() as u64) <= DEFAULT_MAX_MEGAPIXELS as u64 * 1_000_000);
         assert!((1000.0 * scale - 2000.0).abs() < 1.0, "上限 4MP なら 2000px 四方");
@@ -904,7 +926,7 @@ mod tests {
         let content = "q 1 0 0 cm ) ( ] [ /Nope Do BT ET Q 99999999999999999999 w";
         let jpeg = test_pdf::jpeg_bytes(8, 8);
         let pdf = page_of(test_pdf::image_page("/Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", &jpeg, content, (100, 100), ""));
-        assert!(rasterize_page(&pdf.pages()[0], Some((100, 100))).is_some());
+        assert!(rasterize_page(&pdf.pages()[0], Some((100, 100)), true).is_some());
     }
 
     #[test]
@@ -913,7 +935,7 @@ mod tests {
         let pdf = page_of(test_pdf::image_page(
             "/Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
             b"not a jpeg", FULL, (200, 300), ""));
-        assert!(matches!(rasterize_page(&pdf.pages()[0], Some((200, 300))), Some(PageRaster::Rendered(_))));
+        assert!(matches!(rasterize_page(&pdf.pages()[0], Some((200, 300)), true), Some(PageRaster::Rendered(_))));
     }
 
     #[test]
@@ -943,7 +965,7 @@ mod tests {
         let pdf = page_of(test_pdf::text_page(
             &["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"],
             "BT /F1 48 Tf 10 30 Td (Hello) Tj ET"));
-        let img = render_page(&pdf.pages()[0], Some((600, 200))).unwrap();
+        let img = render_page(&pdf.pages()[0], Some((600, 200)), true).unwrap();
         assert!(dark_pixels(&img) > 500, "欧文の非埋め込みフォントは同梱の代替書体で描ける");
     }
 
@@ -962,7 +984,7 @@ mod tests {
         ];
         // 「日本語」(U+65E5 U+672C U+8A9E) を UCS-2 で。
         let pdf = page_of(test_pdf::text_page(&fonts, "BT /F1 60 Tf 10 25 Td <65E5672C8A9E> Tj ET"));
-        let img = render_page(&pdf.pages()[0], Some((600, 200))).unwrap();
+        let img = render_page(&pdf.pages()[0], Some((600, 200)), true).unwrap();
         assert!(dark_pixels(&img) > 1000, "日本語の文字が描かれている（黒画素 {}）", dark_pixels(&img));
         // 比較: hayro の既定設定（CJKの代替なし＝欧文書体に置き換わる）では、ほとんど描けない。
         let page = &pdf.pages()[0];

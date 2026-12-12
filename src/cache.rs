@@ -107,6 +107,10 @@ pub struct LoadRequest {
     /// P8: 等倍に近い縮小をスキップする条件（None = 従来どおり必ず縮小）。通常表示のページ要求にだけ付ける
     /// （原寸・虫眼鏡・サムネは None）。静止画の縮小（`resize_for_display_with`）にだけ効く。
     pub near_unity_skip: Option<NearUnitySkip>,
+    /// PDFの描画で `target_size` を「枠」として扱う（ページ全体が収まるまで拡大もする）か。false のときは
+    /// 原寸（`pdf::NATIVE_SCALE`）を基準に、`target_size` は上限としてだけ使う（画像の「原寸＝元の画素、箱は上限」と同じ考え方）。
+    /// ウィンドウ追従・虫眼鏡では true、原寸ボタン・追従OFF（原寸固定）では false。PDF以外には効かない。
+    pub vector_fit: bool,
     /// 表示解像度・Orientation等、デコード条件の世代。結果回収時に現行世代と一致しない
     /// 結果を破棄し、リサイズ前の遅い要求が新しいキャッシュを上書きするのを防ぐ。
     pub generation: u64,
@@ -208,7 +212,7 @@ impl OpenArchive {
                 let page = pdf.pages().get(index)?;
                 let t = std::time::Instant::now();
                 // 高速経路（全面画像1枚）→ 取れなければ hayro で表示サイズに描画。どちらも失敗なら None（失敗ページ）。
-                match crate::fs::archive::pdf::rasterize_page(page, target_size)? {
+                match crate::fs::archive::pdf::rasterize_page(page, target_size, job_vector_fit())? {
                     crate::fs::archive::pdf::PageRaster::Fast(img) => {
                         crate::log_perf!("[perf/open] PDF p{} 高速経路 {}x{} {:.1}ms", index + 1, img.width(), img.height(), t.elapsed().as_secs_f64() * 1000.0);
                         Some(PageContent::Static(resize_for_display_with(img, filter, target_size, job_near_unity_skip())))
@@ -335,6 +339,20 @@ fn job_near_unity_skip() -> Option<NearUnitySkip> {
 }
 
 thread_local! {
+    /// 処理中のページ要求の `LoadRequest::vector_fit`。PDFの描画倍率の決め方まで届けるための受け渡し口。
+    /// 設定しないスレッド（エントリサムネ・OCR）は false（原寸基準・箱は上限）。
+    static JOB_VECTOR_FIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn set_job_vector_fit(fit: bool) {
+    JOB_VECTOR_FIT.with(|c| c.set(fit));
+}
+
+fn job_vector_fit() -> bool {
+    JOB_VECTOR_FIT.with(|c| c.get())
+}
+
+thread_local! {
     /// 直近にこのスレッドで完了した静止画の縮小内訳。取り出しても消えない（読み取り専用）。
     /// 消すのは `clear_last_resize_info`（ジョブ開始時）だけ。アニメ・TXTなど縮小を通らない経路では None のまま。
     static LAST_RESIZE_INFO: std::cell::Cell<Option<ResizeInfo>> = const { std::cell::Cell::new(None) };
@@ -395,6 +413,7 @@ pub fn spawn_worker(filter: image::imageops::FilterType, num_threads: usize, ctx
                 let _ = take_last_page_meta();
                 clear_last_resize_info();
                 set_job_near_unity_skip(req.near_unity_skip);
+                set_job_vector_fit(req.vector_fit);
                 let t_job = std::time::Instant::now();
                 let _fg = ForegroundIoGuard::begin();
                 let _page_io = PageIoGuard::begin();
@@ -446,6 +465,7 @@ pub fn spawn_worker(filter: image::imageops::FilterType, num_threads: usize, ctx
                 };
 
                 set_job_near_unity_skip(None);
+                set_job_vector_fit(false);
                 let meta = if content.is_some() { take_last_page_meta() } else { None };
 
                 // 画像処理フィルターは静止画のみに適用する（アニメーションは対象外）。
@@ -3545,6 +3565,49 @@ mod ring_integration_tests {
     }
 
     #[test]
+    fn page_worker_pdf_vector_fit_switches_between_box_fit_and_native() {
+        // A4(595×842pt) のベクターPDFを長辺4000の箱で要求する。枠に合わせる（虫眼鏡・追従）なら箱いっぱい、
+        // 合わせない（原寸ボタン・追従OFF）なら原寸(2倍)の 1190×1684。
+        let dir = std::env::temp_dir().join(format!("neko_pdf_worker_fit_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a4.pdf");
+        std::fs::write(&path, crate::fs::archive::pdf::test_pdf::vector_pages(1, 595, 842)).unwrap();
+        let ctx = egui::Context::default();
+        let (queue, results) = spawn_worker(image::imageops::FilterType::Triangle, 1, ctx, 256 << 20, (1, 2), 256 << 20);
+        let mut sizes = Vec::new();
+        for (generation, fit) in [(1u64, true), (2u64, false)] {
+            queue.set_generations(generation, None);
+            let key = crate::decode_jobs::DecodeJobKey { archive_path: path.clone(), page_index: 0, generation };
+            assert!(queue.submit(crate::decode_jobs::DesiredDecodeJob {
+                key,
+                class: crate::decode_jobs::PagePriorityClass::Visible,
+                distance: 0,
+                payload: LoadRequest {
+                    archive_path: path.clone(),
+                    index: 0,
+                    entry_name: "0".to_string(),
+                    is_raw_file: false,
+                    file_cache_entry: None,
+                    target_size: Some((4000, 4000)),
+                    exif_enabled: true,
+                    image_filter: crate::image_filter::ImageFilterSettings::default(),
+                    near_unity_skip: None,
+                    vector_fit: fit,
+                    generation,
+                },
+            }));
+            let r = results.recv_timeout(std::time::Duration::from_secs(10)).expect("結果が返る");
+            match r.outcome {
+                DecodeJobOutcome::Ready(PageContent::Static(img)) => sizes.push((img.width(), img.height())),
+                _ => panic!("描画できるはず"),
+            }
+            assert_eq!(r.meta.map(|m| m.orig), Some((1190, 1684)), "元の解像度は原寸");
+        }
+        assert_eq!(sizes[0].1, 4000, "枠に合わせる: 箱いっぱい {:?}", sizes[0]);
+        assert_eq!(sizes[1], (1190, 1684), "原寸基準");
+    }
+
+    #[test]
     fn page_worker_reports_decode_failure_instead_of_leaving_pending_forever() {
         let ctx = egui::Context::default();
         let (queue, results) = spawn_worker(
@@ -3575,6 +3638,7 @@ mod ring_integration_tests {
                 exif_enabled: true,
                 image_filter: crate::image_filter::ImageFilterSettings::default(),
                 near_unity_skip: None,
+                vector_fit: false,
                 generation: 0,
             },
         }));
@@ -3633,6 +3697,7 @@ mod ring_integration_tests {
                 exif_enabled: true,
                 image_filter: settings,
                 near_unity_skip: None,
+                vector_fit: false,
                 generation: 0,
             },
         }));
@@ -4124,6 +4189,7 @@ mod ring_integration_tests {
                 exif_enabled: true,
                 image_filter: crate::image_filter::ImageFilterSettings::default(),
                 near_unity_skip: None,
+                vector_fit: false,
                 generation: 0,
             },
         }));
