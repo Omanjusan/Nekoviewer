@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.13.0] - 2026-12-12
+
+### Added
+
+- PDF file support. PDFs inside archives are not supported
+- Detail mode in the explorer
+- "Update all DBs" button in the explorer's menu bar. Updates the databases and generates thumbnails in one go for every folder that already has a database
+- Incremental scan for automatic tag retrieval
+
+### Changed
+
+- Enhanced tag editing and viewing
+- Reworked the similar image detection algorithm
+- (Japanese only) Fixed inconsistent wording in the Japanese UI
+
 ## [1.12.0] - 2026-11-18
 
 ### Added

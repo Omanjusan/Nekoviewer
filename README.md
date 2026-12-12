@@ -8,6 +8,17 @@ A single-binary desktop viewer for comfortably reading manga archives in ZIP / C
 
 ---
 
+## Supported Formats
+
+**Archives:** ZIP, CBZ, 7Z, CB7, TAR, CBT, tar.gz/tgz, tar.zst/tzst (standalone image files are also supported)
+(tar.xz not supported yet, RAR under consideration. See [docs/formats.md](docs/formats.md) for details)
+
+**PDF:** Standalone PDF files (PDFs that require a password to open and PDFs inside archives are not supported)
+
+**Images:** JPEG, PNG, WebP, GIF, BMP, AVIF, TIFF
+
+**Animated playback:** AVIF, WebP, GIF (APNG: TBD)
+
 ## Purpose
 
 - Browse folders like a bookshelf, navigate into archives, and view their images — all within a single in-app viewer window.
@@ -96,15 +107,6 @@ A [folder path] argument is accepted, but in general, running it without argumen
   With this setup you can, for example, use the WASD keys for next/previous page and next/previous file.
 - A viewer position & size lock is available. On a high-resolution monitor, it is recommended to keep the viewer fixed in place (not supported on Wayland).
 - The app always keeps the explorer and the viewer in a one-to-one relationship. Even if you reopen a file, as long as the viewer exists, its layout is preserved and your window arrangement on the desktop is not disturbed.
-
-### Supported Formats
-
-**Archives:** ZIP, CBZ, 7Z, CB7, TAR, CBT, tar.gz/tgz, tar.zst/tzst (standalone image files are also supported)
-(tar.xz not supported yet, RAR under consideration. See [docs/formats.md](docs/formats.md) for details)
-
-**Images:** JPEG, PNG, WebP, GIF, BMP, AVIF, TIFF
-
-**Animated playback:** AVIF, WebP, GIF (APNG: TBD)
 
 ## Build
 
