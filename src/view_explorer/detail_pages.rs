@@ -351,4 +351,35 @@ mod tests {
         assert_eq!(desc.iter().map(|p| p.display_name.as_str()).collect::<Vec<_>>(), ["c.png", "b.png", "a.png"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// PDF: ページはビューアーと同じ順（P001…）で並び、内部サムネはワーカーがディスクから描いて作る。
+    #[test]
+    fn pdf_pages_list_in_order_and_worker_draws_thumbnails() {
+        let dir = std::env::temp_dir().join(format!("neko_detail_pdf_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.pdf");
+        std::fs::write(&p, crate::fs::archive::pdf::test_pdf::vector_pages(3, 200, 300)).unwrap();
+        let pages = ordered_pages(&p, None).unwrap();
+        assert_eq!(pages.iter().map(|x| x.display_name.as_str()).collect::<Vec<_>>(), ["P001", "P002", "P003"]);
+        let desc = ordered_pages(&p, Some((ReaderSortKey::Name, false))).unwrap();
+        assert_eq!(desc[0].display_name, "P003");
+
+        let (tx, rx) = spawn_entry_thumb_worker(image::imageops::FilterType::Triangle, 1, egui::Context::default());
+        for (edge, page) in [(64u32, &pages[1]), (512, &pages[2])] {
+            tx.send(EntryThumbRequest {
+                archive_path: p.clone(),
+                entry_name: page.entry_name.clone(),
+                original_index: page.original_index,
+                is_raw_file: false,
+                edge,
+                file_cache_entry: None,
+            })
+            .unwrap();
+            let r = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("result");
+            assert_eq!(r.original_index, page.original_index);
+            let img = r.rgba.expect("PDFのページが描ける");
+            assert!(img.width() <= edge && img.height() <= edge && img.height() > 0, "{edge}: {}x{}", img.width(), img.height());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

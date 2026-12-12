@@ -89,6 +89,8 @@ enum DetailSource {
     Zip,
     /// 7z・tar（ソリッド扱い）。
     Solid,
+    /// 単体PDF。ページは zip と同じく必要なページだけをワーカーが描く（通し読みしない）。メタは文書情報（Info辞書）。
+    Pdf,
     /// 対応外（7z・tar の機能を外したビルドなど）。
     None,
 }
@@ -103,8 +105,7 @@ fn detail_source(path: &std::path::Path) -> DetailSource {
         crate::fs::archive::ArchiveFormat::SevenZ => DetailSource::Solid,
         #[cfg(feature = "fmt-tar")]
         crate::fs::archive::ArchiveFormat::Tar => DetailSource::Solid,
-        // PDFはメタ（詳細テキスト・タグ取得の元）の対象外。
-        crate::fs::archive::ArchiveFormat::Pdf => DetailSource::None,
+        crate::fs::archive::ArchiveFormat::Pdf => DetailSource::Pdf,
     }
 }
 
@@ -718,9 +719,11 @@ impl NekoviewApp {
         let stale = self.detail_mode.meta.as_ref().is_none_or(|m| m.path != path);
         if stale {
             let source = detail_source(path);
-            let state = if source == DetailSource::None { MetaState::Unsupported } else { MetaState::Loading };
+            // PDFのメタ（文書情報）は次の段階で読む。それまでは対象外の表示。
+            let readable = !matches!(source, DetailSource::None | DetailSource::Pdf);
+            let state = if readable { MetaState::Loading } else { MetaState::Unsupported };
             // zip はすぐ、7z・tar は同じアーカイブを `SOLID_READ_DELAY` 選び続けてから読み始める。
-            let start_at = (source != DetailSource::None).then(|| {
+            let start_at = readable.then(|| {
                 let delay = if source == DetailSource::Solid { SOLID_READ_DELAY } else { std::time::Duration::ZERO };
                 std::time::Instant::now() + delay
             });
