@@ -22,6 +22,7 @@ All notable changes to this project will be documented in this file.
 - Added protection against crafted PDFs, archives and images that cause crashes or memory exhaustion
 - Fixed image files stored after a text file in a 7z archive not being displayed
 - Pages that fail to load now show a message saying so
+- Fixed some fields being missing in the list of files with similar thumbnails
 
 ## [1.12.0] - 2026-11-18
 
