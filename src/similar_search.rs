@@ -162,7 +162,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     fn rows(items: &[(u64, Option<u64>, u8)]) -> HashMap<u64, HashRow> {
-        items.iter().map(|&(id, hash, version)| (id, HashRow { version, thumb_mtime: 0, hash, low: None })).collect()
+        items.iter().map(|&(id, hash, version)| (id, HashRow { version, thumb_key: 0, hash, low: None })).collect()
     }
 
     /// 低情報の画像の特徴（テスト用）。`bits` だけ変えると別の絵になる。
@@ -248,7 +248,7 @@ mod tests {
             make_file(&root, name, *seed, 3000 + i * 11);
             let rec = file_identity::ensure_record(&db, &root, name).unwrap();
             ids.push(rec.id);
-            put.push((rec.id, HashRow { version: HASH_VERSION, thumb_mtime: 0, hash: Some(*hash), low: None }));
+            put.push((rec.id, HashRow { version: HASH_VERSION, thumb_key: 0, hash: Some(*hash), low: None }));
         }
         assert!(thumb_hash_store::put_all(&db, &put));
         let t = SimilarTable::load(&db);
@@ -291,9 +291,9 @@ mod tests {
         let y = file_identity::ensure_record(&db, &root, "y.png").unwrap();
         assert!(x.fp.is_some() && x.fp == xc.fp, "前提: コピーはFPが一致（Some）");
         let put = vec![
-            (x.id, HashRow { version: HASH_VERSION, thumb_mtime: 0, hash: Some(0), low: None }),
-            (xc.id, HashRow { version: HASH_VERSION, thumb_mtime: 0, hash: Some(1), low: None }),
-            (y.id, HashRow { version: HASH_VERSION, thumb_mtime: 0, hash: Some(0b11), low: None }),
+            (x.id, HashRow { version: HASH_VERSION, thumb_key: 0, hash: Some(0), low: None }),
+            (xc.id, HashRow { version: HASH_VERSION, thumb_key: 0, hash: Some(1), low: None }),
+            (y.id, HashRow { version: HASH_VERSION, thumb_key: 0, hash: Some(0b11), low: None }),
         ];
         assert!(thumb_hash_store::put_all(&db, &put));
         let t = SimilarTable::load(&db);

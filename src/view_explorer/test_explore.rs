@@ -3,6 +3,7 @@
 
 use redb::ReadableDatabase;
 
+use crate::controller::ThumbnailSaveAction;
 use crate::test_control::{ExploreCmd, TabArg};
 
 use super::dup_marker_ui::SimilarEntryRequest;
@@ -106,6 +107,14 @@ impl NekoviewApp {
                 self.tag_trial_active = record.save(&root);
             }
             ExploreCmd::TrialConfirm => self.confirm_tag_trial(),
+            ExploreCmd::ThumbRegister(None) => self.handle_thumbnail_save_action(ThumbnailSaveAction::Disable),
+            ExploreCmd::ThumbRegister(Some(n)) => {
+                let entry = self.viewer.lock().unwrap().as_ref().and_then(|v| v.entries().get(n).map(|e| e.entry_name.clone()));
+                if let Some(entry_name) = entry {
+                    let selection = crate::spread_state::ThumbnailSelection { entry_name, source_kind: crate::spread_state::ThumbnailSourceKind::Full };
+                    self.handle_thumbnail_save_action(ThumbnailSaveAction::Enable { selection });
+                }
+            }
         }
     }
 
@@ -223,6 +232,13 @@ impl NekoviewApp {
             "similar_view": self.viewing_similar.as_ref().map(|v| if v.look_alike { "look-alike" } else { "same-content" }),
             // 現在のフォルダ表示で「？」の相手がいるファイルの数
             "dir_sims": self.sim_matches.values().filter(|m| !m.is_empty()).count(),
+            // 同じく、そのファイル名（並べ替え済み）
+            "dir_sim_names": self
+                .sim_matches
+                .iter()
+                .filter(|(_, m)| !m.is_empty())
+                .map(|(n, _)| n)
+                .collect::<std::collections::BTreeSet<_>>(),
             "tag_stamps": self.test_tag_stamps(),
             "viewer_open": self.viewer_is_open(),
             "open_pending": self.pending_open.is_some(),

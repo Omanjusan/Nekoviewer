@@ -900,3 +900,63 @@ fn a_broken_archive_opened_from_search_results_is_remembered_as_invalid() {
     let s = e.reopen_folder("list", 3);
     assert!(!s["files"].to_string().contains("z_broken.zip"));
 }
+
+/// サムネの登録ページを変えて絵が変わると、「？」の判定も新しい絵に追従する（登録・解除の両方）。
+/// 元ファイルの更新日時は変わらないので、以前は古い絵の判定のまま残った。
+#[test]
+#[ignore = "needs Xephyr + GPU rendering; run explicitly"]
+fn similar_markers_follow_the_registered_thumbnail_page() {
+    if skip() { return; }
+    use std::io::Write;
+    let mut e = Env::new("thumb-register");
+    let dir = e.files_dir();
+    // 見た目の違う絵を2種類使う。pick.zip は1ページ目が A の絵、2ページ目が B の絵。
+    let png = |kind: char, tweak: u8| {
+        let img = image::RgbImage::from_fn(64, 64, |x, y| {
+            let v = match kind {
+                'a' => [(x * 4) as u8, (y * 4) as u8, ((x + y) * 2) as u8],
+                _ => {
+                    let v = if (x / 8 + y / 8) % 2 == 0 { 20u8 } else { 235u8 };
+                    [v, v, v]
+                }
+            };
+            if x < 2 && y < 2 { image::Rgb([v[0].wrapping_add(tweak), v[1], v[2]]) } else { image::Rgb(v) }
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    for (name, pages) in [("looks_a.zip", vec![('a', 1)]), ("looks_b.zip", vec![('b', 2)]), ("pick.zip", vec![('a', 3), ('b', 4)])] {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(dir.join(name)).unwrap());
+        for (i, (kind, tweak)) in pages.into_iter().enumerate() {
+            z.start_file(format!("{i:03}.png"), zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(&png(kind, tweak)).unwrap();
+        }
+        z.finish().unwrap();
+    }
+    e.launch();
+    e.open_and_wait_ledger(3);
+    let pair = |other: &str| serde_json::json!([other, "pick.zip"]);
+    let wait_pair = |e: &Env, what: &str, other: &str| {
+        e.wait_search(what, Duration::from_secs(60), |s| s["dir_sim_names"] == pair(other));
+    };
+    wait_pair(&e, "pick looks like a", "looks_a.zip");
+
+    let idx = Env::index_of(&e.search(), "pick.zip");
+    e.send(&["close"]);
+    e.wait_search("viewer closed", Duration::from_secs(20), |s| s["viewer_open"] == false);
+    e.send(&[&format!("open-file {idx}")]);
+    e.wait_search("viewer opened", Duration::from_secs(30), |s| s["viewer_open"] == true && s["open_pending"] == false);
+
+    // 開き直さなくても、サムネの作り直しが済めば追従する。
+    e.send(&["thumb-register 1"]);
+    wait_pair(&e, "registered: pick looks like b", "looks_b.zip");
+    e.send(&["thumb-register none"]);
+    wait_pair(&e, "unregistered: pick looks like a again", "looks_a.zip");
+
+    // 保存された判定データも新しい（フォルダを開き直しても同じ）。
+    e.send(&["thumb-register 1"]);
+    wait_pair(&e, "registered again", "looks_b.zip");
+    e.send(&["close", &format!("open {}", dir.display())]);
+    e.wait_search("reopened", Duration::from_secs(60), |s| s["scan_state"] == "done" && s["dir_sim_names"] == pair("looks_b.zip"));
+}

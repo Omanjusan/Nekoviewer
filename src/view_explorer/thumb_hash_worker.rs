@@ -62,7 +62,7 @@ impl ThumbHashWorker {
                         &job.names,
                         crate::thumb_similar::SCAN_CHUNK,
                         &mut state,
-                        &|name| crate::neko_dir::read_thumb_unchecked(&job.cache_db, name),
+                        &|name| crate::neko_dir::read_thumb_unchecked(&job.cache_db, name).map(|(_, jpeg)| jpeg),
                         &crate::file_identity::probe_record,
                         &keep_going,
                         &mut |event| {

@@ -244,7 +244,7 @@ pub fn scan_dir(
     names: &[String],
     chunk: usize,
     state: &mut ScanState,
-    read_thumb: &dyn Fn(&str) -> Option<(i64, Vec<u8>)>,
+    read_thumb: &dyn Fn(&str) -> Option<Vec<u8>>,
     probe: &dyn Fn(&FileRecord) -> Presence,
     keep_going: &dyn Fn() -> bool,
     emit: &mut dyn FnMut(ScanEvent),
@@ -319,7 +319,7 @@ mod tests {
     }
 
     fn set_row(db: &Arc<Mutex<Database>>, id: u64, hash: Option<u64>, low: Option<LowInfo>) {
-        assert!(put_all(db, &[(id, HashRow { version: HASH_VERSION, thumb_mtime: 1, hash, low: low.map(Box::new) })]));
+        assert!(put_all(db, &[(id, HashRow { version: HASH_VERSION, thumb_key: 1, hash, low: low.map(Box::new) })]));
     }
 
     /// 低情報の画像の特徴（テスト用）。`bits` だけ変えると別の絵になる。
@@ -453,7 +453,7 @@ mod tests {
         let db = open_spread_db(&t.0).unwrap();
         let (a, b) = (register(&db, &t.0, "a.zip", 1), register(&db, &t.0, "b.zip", 2));
         set_hash(&db, a, Some(0));
-        assert!(put_all(&db, &[(b, HashRow { version: HASH_VERSION + 1, thumb_mtime: 1, hash: Some(0), low: None })]));
+        assert!(put_all(&db, &[(b, HashRow { version: HASH_VERSION + 1, thumb_key: 1, hash: Some(0), low: None })]));
         assert!(run(&db, &t.0, &["a.zip", "b.zip"]).is_empty());
     }
 
@@ -586,7 +586,7 @@ mod tests {
         list: &[&str],
         chunk: usize,
         state: &mut ScanState,
-        thumbs: &HashMap<String, (i64, Vec<u8>)>,
+        thumbs: &HashMap<String, Vec<u8>>,
         keep_going: &dyn Fn() -> bool,
     ) -> Vec<ScanEvent> {
         let mut events = Vec::new();
@@ -617,7 +617,7 @@ mod tests {
         for (i, name) in list.iter().enumerate() {
             register(&db, &t.0, name, i as u8 + 1);
             // 全部同じ絵 → 全員が互いに距離0。
-            thumbs.insert((*name).to_owned(), (100, jpeg(1)));
+            thumbs.insert((*name).to_owned(), jpeg(1));
         }
         let mut state = ScanState::new();
         let events = scan(&db, &t.0, &list, 2, &mut state, &thumbs, &|| true);
@@ -641,7 +641,7 @@ mod tests {
         let t = TempRoot::new("rescan");
         let db = open_spread_db(&t.0).unwrap();
         let (a, b) = (register(&db, &t.0, "a.zip", 1), register(&db, &t.0, "b.zip", 2));
-        let thumbs = HashMap::from([("a.zip".to_owned(), (100, jpeg(1))), ("b.zip".to_owned(), (100, jpeg(1)))]);
+        let thumbs = HashMap::from([("a.zip".to_owned(), jpeg(1)), ("b.zip".to_owned(), jpeg(1))]);
         let mut state = ScanState::new();
         scan(&db, &t.0, &["a.zip", "b.zip"], 100, &mut state, &thumbs, &|| true);
         let reads = std::cell::Cell::new(0);
@@ -651,8 +651,8 @@ mod tests {
         };
         let mut events = Vec::new();
         scan_dir(&db, &t.0, &names(&["a.zip", "b.zip"]), 100, &mut state, &counting, &present, &|| true, &mut |e| events.push(e));
-        // サムネは読む（更新日時の確認のため）が、計算済みなので行は書き直さない。
-        assert_eq!(thumb_hash_store::get(&db, a).unwrap().thumb_mtime, 100);
+        // サムネは読む（絵が変わったかの確認のため）が、計算済みなので行は書き直さない。
+        assert_eq!(thumb_hash_store::get(&db, a).unwrap().thumb_key, thumb_hash_store::thumb_key(&thumbs["a.zip"]));
         assert!(matches!(events.last(), Some(ScanEvent::Final(m)) if m["a.zip"][0].other == b));
         assert_eq!(reads.get(), 2);
     }
@@ -664,8 +664,8 @@ mod tests {
         for (i, n) in ["a.zip", "b.zip", "c.zip"].iter().enumerate() {
             register(&db, &t.0, n, i as u8 + 1);
         }
-        let thumbs: HashMap<String, (i64, Vec<u8>)> =
-            ["a.zip", "b.zip", "c.zip"].iter().map(|n| ((*n).to_owned(), (100, jpeg(1)))).collect();
+        let thumbs: HashMap<String, Vec<u8>> =
+            ["a.zip", "b.zip", "c.zip"].iter().map(|n| ((*n).to_owned(), jpeg(1))).collect();
         let calls = std::cell::Cell::new(0);
         let stop_after_first_chunk = || {
             calls.set(calls.get() + 1);

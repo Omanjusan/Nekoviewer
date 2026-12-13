@@ -85,6 +85,8 @@ pub enum ExploreCmd {
     TrialSeed,
     /// 試用の「確定」（確認ダイアログの確定ボタンと同じ）
     TrialConfirm,
+    /// ビューアーで開いているアーカイブの、n 番目（0始まり）の画像をサムネに登録する。None は登録の解除
+    ThumbRegister(Option<usize>),
 }
 
 /// `cmd.txt` の1行の解釈結果。
@@ -163,6 +165,8 @@ pub fn parse_explore_line(line: &str) -> Option<ExploreCmd> {
         "tag-search" if arg.is_empty() => Some(ExploreCmd::TagSearch),
         "trial-seed" if arg.is_empty() => Some(ExploreCmd::TrialSeed),
         "trial-confirm" if arg.is_empty() => Some(ExploreCmd::TrialConfirm),
+        "thumb-register" if arg == "none" => Some(ExploreCmd::ThumbRegister(None)),
+        "thumb-register" => arg.parse().ok().map(|n| ExploreCmd::ThumbRegister(Some(n))),
         _ => None,
     }
 }
@@ -333,6 +337,9 @@ mod tests {
         assert_eq!(parse_explore_line("tag-search"), Some(ExploreCmd::TagSearch));
         assert_eq!(parse_explore_line("trial-seed"), Some(ExploreCmd::TrialSeed));
         assert_eq!(parse_explore_line("trial-confirm"), Some(ExploreCmd::TrialConfirm));
+        assert_eq!(parse_explore_line("thumb-register 1"), Some(ExploreCmd::ThumbRegister(Some(1))));
+        assert_eq!(parse_explore_line("thumb-register none"), Some(ExploreCmd::ThumbRegister(None)));
+        assert_eq!(parse_explore_line("thumb-register"), None);
     }
 
     #[test]

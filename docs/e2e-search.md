@@ -41,6 +41,7 @@ cargo test --features test-control --test search_e2e -- --ignored --test-threads
 | `open-file <番号>` | 一覧の番号のファイルをビューアーで開く |
 | `tag-search` | `tag-add` と同じ要素で、タグ検索タブを開く |
 | `trial-confirm` | タグの試用を確定する |
+| `thumb-register <番号>／none` | ビューアーで開いているアーカイブの、番号（0始まり）の画像をサムネに登録する／登録を解除する |
 
 テストの準備用（画面の操作を通さず、状態を直接作る）:
 
@@ -60,7 +61,7 @@ cargo test --features test-control --test search_e2e -- --ignored --test-threads
 - 移動: `current_dir`、`cursor_file`（カーソルが乗っているファイル名）、`virtual_node`、`virtual_ids`、`goto_menu`（選択メニューの項目数）。
 - 台帳・マーカー: `ledger_total`、`dir_markers`、`cross_markers`（検索結果で重複マーカーが出るファイル → アイコン名）、
   `hash_rows`（保存済みハッシュの行数）、`cross_sims`（「？」が出るファイル → 類似度・件数・消去済）、`sim_inflight`、`sim_done`。
-- 一覧と記録: `files`（並び順のフルパス）、`similar_view`（`look-alike`／`same-content`／null）、`dir_sims`（フォルダ表示で「？」の相手がいる件数）、
+- 一覧と記録: `files`（並び順のフルパス）、`similar_view`（`look-alike`／`same-content`／null）、`dir_sims`（フォルダ表示で「？」の相手がいる件数）・`dir_sim_names`（そのファイル名）、
   `list_info`（フルパス → ページ数・詳細。**リスト表示のときだけ**。読むと列のキャッシュが埋まり、カード表示では画面の動きが変わるため）、
   `tag_stamps`（現在のフォルダの処理済みスタンプの件数）、`viewer_open`、`open_pending`。
 
@@ -84,6 +85,7 @@ cargo test --features test-control --test search_e2e -- --ignored --test-threads
 | `opening_a_file_from_the_similar_view_records_its_details` | 類似ビューから開いたファイルの記録が残る |
 | `confirming_a_tag_trial_in_the_similar_view_keeps_the_scan_stamps` | 類似ビュー中に試用を確定しても、処理済みスタンプが残る |
 | `a_broken_archive_opened_from_search_results_is_remembered_as_invalid` | 検索結果から開いた壊れた書庫が、無効として記録される |
+| `similar_markers_follow_the_registered_thumbnail_page` | サムネの登録・解除で絵が変わると、「？」が新しい絵の相手に付け替わる。開き直しても同じ |
 
 ## 限界
 

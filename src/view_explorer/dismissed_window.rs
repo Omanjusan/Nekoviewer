@@ -488,7 +488,7 @@ mod tests {
         let t = TempRoot::new("pct");
         let db = open_spread_db(&t.0).unwrap();
         let (a, b, c) = (register(&db, &t.0, "a.zip", 1), register(&db, &t.0, "b.zip", 2), register(&db, &t.0, "c.zip", 3));
-        let row = |hash: Option<u64>| HashRow { version: HASH_VERSION, thumb_mtime: 1, hash, low: None };
+        let row = |hash: Option<u64>| HashRow { version: HASH_VERSION, thumb_key: 1, hash, low: None };
         // a と b は距離3（95%）。c はハッシュが作れなかった。
         assert!(put_all(&db, &[(a, row(Some(0))), (b, row(Some(0b111))), (c, row(None))]));
         assert!(thumb_hash_store::dismiss_pair(&db, a, b, 30));
@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(w.sim[0].pct, Some(95));
         assert_eq!(w.sim[1].pct, None, "ハッシュが無いペアは類似度なし");
         // 世代が違う行は使わない。
-        assert!(put_all(&db, &[(b, HashRow { version: HASH_VERSION + 1, thumb_mtime: 1, hash: Some(0), low: None })]));
+        assert!(put_all(&db, &[(b, HashRow { version: HASH_VERSION + 1, thumb_key: 1, hash: Some(0), low: None })]));
         assert_eq!(load_rows(&db).sim[0].pct, None);
     }
 

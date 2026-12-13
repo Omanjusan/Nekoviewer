@@ -76,8 +76,8 @@ impl StampVersions {
         Self {
             id: u64::from(crate::file_identity::RECORD_VERSION),
             thumb,
-            // 判定データはサムネから作るので、サムネの版が変われば作り直す。
-            hash: (u64::from(crate::thumb_hash::HASH_VERSION) << 56) ^ thumb,
+            // 判定データはサムネから作るので、サムネの版が変われば作り直す。絵が変わったかの見分け方の版も混ぜる。
+            hash: (u64::from(crate::thumb_hash::HASH_VERSION) << 56) ^ (u64::from(crate::thumb_hash_store::THUMB_KEY_VERSION) << 48) ^ thumb,
             meta: u64::from(crate::fs::archive::text_page::options().count_in_pages),
         }
     }
@@ -458,7 +458,7 @@ fn update_open_folder(
                     &env.spread_db,
                     dir,
                     chunk,
-                    &|name| crate::neko_dir::read_thumb_unchecked(cache_db, name),
+                    &|name| crate::neko_dir::read_thumb_unchecked(cache_db, name).map(|(_, jpeg)| jpeg),
                     keep_going,
                     None,
                 );
@@ -745,13 +745,21 @@ mod tests {
         let out = update_folder(&env, &folder, items, &|| true, &mut |_, _, _| {});
         assert_eq!(out.stamped_skips, vec![Step::Id, Step::Thumb, Step::Hash]);
 
-        // サムネの設定が変わると、サムネを作り直す（IDはスタンプで飛ぶ）。判定データは見直すが、元ファイルが同じなら
-        // 有効のまま（`thumb_hash_store` は元ファイルのmtimeで鮮度を見る）なので書かない。
+        // サムネの設定が変わると、サムネを作り直す（IDはスタンプで飛ぶ）。判定データも、サムネ画像の中身が変わるので作り直す
+        // （`thumb_hash_store` は画像の照合値で鮮度を見る）。
         let env2 = BulkEnv::new(spread.clone(), cache_root.clone(), 96, crate::config::ResizeFilter::Triangle);
         let out = update_folder(&env2, &folder, items, &|| true, &mut |_, _, _| {});
         assert_eq!(out.stamped_skips, vec![Step::Id]);
         assert_eq!(out.thumb_generated, 2);
-        assert_eq!(out.hash_written, 0);
+        assert_eq!(out.hash_written, 2);
+    }
+
+    /// 照合値の作り方の版も、判定データの版に効く（旧版のスタンプが付いたフォルダも、1回は見直す）。
+    #[test]
+    fn hash_stamp_version_depends_on_the_thumb_key_version() {
+        let v = StampVersions::current(256, 2);
+        let without_key_version = (u64::from(crate::thumb_hash::HASH_VERSION) << 56) ^ v.thumb;
+        assert_ne!(v.hash, without_key_version);
     }
 
     #[test]

@@ -1061,7 +1061,7 @@ impl NekoviewApp {
     }
 
     /// 登録サムネイルページの永続化だけを行う。画像キャッシュの差し替えは次フェーズで接続する。
-    fn handle_thumbnail_save_action(&mut self, action: crate::controller::ThumbnailSaveAction) {
+    pub(super) fn handle_thumbnail_save_action(&mut self, action: crate::controller::ThumbnailSaveAction) {
         let Some(db) = self.spread_db.clone() else { return };
         let mut viewer_guard = self.viewer.lock().unwrap();
         let Some(viewer) = viewer_guard.as_mut() else { return };
