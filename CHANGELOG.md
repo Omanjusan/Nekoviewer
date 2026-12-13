@@ -23,6 +23,7 @@ All notable changes to this project will be documented in this file.
 - Fixed image files stored after a text file in a 7z archive not being displayed
 - Pages that fail to load now show a message saying so
 - Fixed some fields being missing in the list of files with similar thumbnails
+- Fixed the similar-image marker "?" still being judged by the previous image after changing the page registered as the thumbnail
 
 ## [1.12.0] - 2026-11-18
 
