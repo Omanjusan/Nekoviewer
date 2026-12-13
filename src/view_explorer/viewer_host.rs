@@ -1096,13 +1096,7 @@ impl NekoviewApp {
         drop(viewer_guard);
         self.refresh_saved_archive_settings(&archive_path);
 
-        let cache_db = if archive_dir == self.current_dir {
-            self.cache_db.clone()
-        } else {
-            crate::neko_dir::neko_dir_for(&archive_dir, &self.config).and_then(|neko_dir| {
-                crate::neko_dir::open_cache_db_if_exists(&neko_dir, &archive_dir)
-            })
-        };
+        let cache_db = self.cache_db_for(&archive_dir, crate::neko_dir::IfMissing::Skip);
         if let Some(db) = &cache_db {
             let desired_source = selected_selection.as_ref()
                 .map(crate::cache::thumbnail_selection_cache_key)

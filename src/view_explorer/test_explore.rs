@@ -5,6 +5,7 @@ use redb::ReadableDatabase;
 
 use crate::test_control::{ExploreCmd, TabArg};
 
+use super::dup_marker_ui::SimilarEntryRequest;
 use super::{DirectoryNavigationSource, FolderPaneTab, NekoviewApp, SearchMode};
 
 impl NekoviewApp {
@@ -71,7 +72,83 @@ impl NekoviewApp {
                 self.view_mode.mode = if list { super::view_mode::ViewMode::List } else { super::view_mode::ViewMode::Card };
             }
             ExploreCmd::SearchSelect(idx) => self.select_search_history(idx),
+            ExploreCmd::LookAlike(idx) => {
+                self.pending_similar_entry = self.test_file_id(idx).map(|(path, id)| SimilarEntryRequest::LookAlike { path, id });
+            }
+            ExploreCmd::SameContent(idx) => {
+                self.pending_similar_entry = self.test_file_id(idx).map(|(path, id)| SimilarEntryRequest::SameContent { path, id });
+            }
+            ExploreCmd::OpenFile(idx) => {
+                if let Some(path) = self.archives.get(idx).cloned() {
+                    self.start_archive_open(path);
+                }
+            }
+            ExploreCmd::FavoriteAdd(idx) => {
+                if let (Some(db), Some((dir, name))) = (self.spread_db.clone(), self.test_dir_and_name(idx)) {
+                    crate::favorites::set_membership(&db, &dir, &name, &[]);
+                }
+            }
+            ExploreCmd::TagAdd(idx) => {
+                if let (Some(db), Some((dir, name)), Some(id)) = (self.spread_db.clone(), self.test_dir_and_name(idx), self.test_tag_id()) {
+                    crate::spread_state::write_archive_tags(&db, &dir, &name, &[id]);
+                }
+            }
+            ExploreCmd::TagSearch => self.tag_search_pending = self.test_tag_id(),
+            ExploreCmd::TrialSeed => {
+                let stamps = self
+                    .archives
+                    .iter()
+                    .filter_map(|p| Some((p.file_name()?.to_str()?.to_owned(), crate::neko_dir::file_mtime(p), crate::neko_dir::file_size(p))))
+                    .collect();
+                let root = self.config.config_root.clone();
+                let record = crate::tag_trial::TrialRecord { files: Vec::new(), stamp_dir: Some(self.current_dir.clone()), stamps };
+                crate::tag_manager::save_slot(&root, crate::tag_manager::Slot::Trial, &self.tag_manager_categories, self.tag_manager_next_tier_id);
+                self.tag_trial_active = record.save(&root);
+            }
+            ExploreCmd::TrialConfirm => self.confirm_tag_trial(),
         }
+    }
+
+    /// 一覧の idx 番目のフォルダとファイル名。
+    fn test_dir_and_name(&self, idx: usize) -> Option<(std::path::PathBuf, String)> {
+        let path = self.archives.get(idx)?;
+        Some((path.parent()?.to_path_buf(), path.file_name()?.to_str()?.to_owned()))
+    }
+
+    /// 一覧の idx 番目のパスとファイルID（マーカーのアイコンを押したときと同じ引き方）。
+    fn test_file_id(&self, idx: usize) -> Option<(std::path::PathBuf, u64)> {
+        let (dir, name) = self.test_dir_and_name(idx)?;
+        let rec = crate::file_identity::lookup(self.spread_db.as_ref()?, &crate::spread_state::make_key(&dir, &name))?;
+        Some((self.archives.get(idx)?.clone(), rec.id))
+    }
+
+    /// テストで使うタグの要素（マスターの先頭）。
+    fn test_tag_id(&self) -> Option<u64> {
+        self.tag_manager_categories.iter().flat_map(|c| &c.tiers).find(|t| t.element.is_some()).map(|t| t.id)
+    }
+
+    /// リストのページ数・詳細列に出る値: {フルパス: {pages, kinds}}（記録が無い行は null）。
+    /// 読み込みが列のキャッシュを埋めるので、列を描くリスト表示のときだけ出す（カードでは null。画面の動きを変えないため）。
+    fn test_list_info_json(&self) -> serde_json::Value {
+        if self.view_mode.mode != super::view_mode::ViewMode::List {
+            return serde_json::Value::Null;
+        }
+        self.archives
+            .iter()
+            .map(|p| {
+                let info = std::fs::metadata(p).ok().and_then(|m| self.fresh_archive_info(p, m.modified().ok(), m.len()));
+                let value = info.map(|i| serde_json::json!({"pages": i.page_count, "detail": format!("{:?}", i.detail)}));
+                (p.display().to_string(), value.unwrap_or_default())
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    }
+
+    /// 現在のフォルダの、タグ抽出の処理済みスタンプの件数（画面が持つDBの参照に頼らず、直接開いて読む）。
+    fn test_tag_stamps(&self) -> Option<usize> {
+        let nd = crate::neko_dir::neko_dir_for(&self.current_dir, &self.config)?;
+        let db = crate::neko_dir::open_cache_db_if_exists(&nd, &self.current_dir)?;
+        Some(crate::neko_dir::read_tag_scan_stamps(&db).len())
     }
 
     /// 検索タブ・履歴・台帳の状態（`dump.json` の `search`）。
@@ -140,6 +217,15 @@ impl NekoviewApp {
                     Some((p.display().to_string(), format!("{icon:?}")))
                 })
                 .collect::<std::collections::BTreeMap<_, _>>(),
+            // 一覧の並び（フルパス）と、リストのページ数・詳細列の値
+            "files": self.archives.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            "list_info": self.test_list_info_json(),
+            "similar_view": self.viewing_similar.as_ref().map(|v| if v.look_alike { "look-alike" } else { "same-content" }),
+            // 現在のフォルダ表示で「？」の相手がいるファイルの数
+            "dir_sims": self.sim_matches.values().filter(|m| !m.is_empty()).count(),
+            "tag_stamps": self.test_tag_stamps(),
+            "viewer_open": self.viewer_is_open(),
+            "open_pending": self.pending_open.is_some(),
             "virtual_node": self.viewing_virtual_node,
             "goto_menu": self.goto_virtual_menu.as_ref().map(|m| m.len()),
             "virtual_ids": self

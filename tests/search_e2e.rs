@@ -719,3 +719,184 @@ fn search_results_show_a_lazily_matched_similar_marker_from_saved_hashes() {
     });
     assert!(s["cross_sims"].as_object().unwrap().keys().any(|k| k.ends_with("/files/sim_a.png")));
 }
+
+/// 画像だけ、または付属テキスト入りの zip を作る。画像は `make_gradient` と同じ絵で、`tweak` で内容（FP）だけを変える。
+fn make_gradient_zip(path: &Path, pages: usize, tweak: u8, with_text: bool) {
+    use std::io::Write;
+    let opts = zip::write::SimpleFileOptions::default();
+    let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for i in 0..pages {
+        let img = image::RgbImage::from_fn(64, 64, |x, y| {
+            let r = (x * 4) as u8;
+            image::Rgb([if x < 2 && y < 2 { r.wrapping_add(tweak) } else { r }, (y * 4) as u8, ((x + y) * 2) as u8])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        z.start_file(format!("{i:03}.png"), opts).unwrap();
+        z.write_all(png.get_ref()).unwrap();
+    }
+    if with_text {
+        z.start_file("info.txt", opts).unwrap();
+        z.write_all(b"Title: sample\nRating: 4.25\n").unwrap();
+    }
+    z.finish().unwrap();
+}
+
+impl Env {
+    /// 横断表示のテスト用のファイル: 似ている zip 2つと、`a.zip` と同じ内容の `c.zip`。
+    fn make_similar_zips(&self) {
+        let dir = self.files_dir();
+        make_gradient_zip(&dir.join("a.zip"), 2, 0, true);
+        make_gradient_zip(&dir.join("b.zip"), 3, 9, true);
+        std::fs::copy(dir.join("a.zip"), dir.join("c.zip")).unwrap();
+    }
+
+    /// フォルダを開き直し、`count` 件の一覧と「？」の照合が出そろうまで待つ。
+    fn reopen_folder(&self, mode: &str, count: u64) -> Value {
+        let open = format!("open {}", self.files_dir().display());
+        self.send(&["tab real", &format!("view-mode {mode}"), &open]);
+        self.wait_search("folder listed and matched", Duration::from_secs(90), |s| {
+            s["scan_state"] == "done" && s["archives"] == count && s["similar_view"].is_null() && s["dir_sims"].as_u64() >= Some(2)
+        })
+    }
+
+    /// 一覧の中の `name` の番号。
+    fn index_of(s: &Value, name: &str) -> usize {
+        let files = s["files"].as_array().unwrap();
+        files.iter().position(|f| f.as_str().unwrap().ends_with(name)).unwrap_or_else(|| panic!("{name} が一覧に無い: {files:?}"))
+    }
+
+    /// `files` フォルダの `name` の、リストの列の値（記録が無ければ null）。
+    fn info_of(&self, s: &Value, name: &str) -> Value {
+        s["list_info"][self.files_dir().join(name).display().to_string()].clone()
+    }
+
+    /// 一覧の `name` をビューアーで開いて、閉じる。
+    fn open_and_close(&self, name: &str) {
+        let idx = Self::index_of(&self.search(), name);
+        self.send(&["close"]);
+        self.wait_search("viewer closed", Duration::from_secs(20), |s| s["viewer_open"] == false);
+        self.send(&[&format!("open-file {idx}")]);
+        self.wait_search("viewer opened", Duration::from_secs(30), |s| s["viewer_open"] == true && s["open_pending"] == false);
+        self.send(&["close"]);
+        self.wait_search("viewer closed again", Duration::from_secs(20), |s| s["viewer_open"] == false);
+    }
+}
+
+/// 表示中のフォルダのファイルは、横断表示（類似・お気に入り・検索・タグ検索）でも、ページ数・詳細の列が出る。
+/// カード表示から入ると、列の記録をまだ読んでいない状態で横断表示になる（以前はここで空欄になった）。
+#[test]
+#[ignore = "needs Xephyr + GPU rendering; run explicitly"]
+fn cross_views_show_the_recorded_details_of_files_in_the_current_folder() {
+    if skip() { return; }
+    let mut e = Env::new("cross-details");
+    e.make_similar_zips();
+    e.launch();
+    e.open_and_wait_ledger(3);
+    e.reopen_folder("list", 3);
+    e.open_and_close("a.zip");
+    let s = e.reopen_folder("list", 3);
+    let recorded = e.info_of(&s, "a.zip");
+    assert_eq!(recorded["pages"], 2, "前提: 通常の一覧では記録が出る: {s}");
+    let a = Env::index_of(&s, "a.zip");
+    e.send(&[&format!("favorite-add {a}"), &format!("tag-add {a}"), &format!("virtual-add {}", e.files_dir().display())]);
+
+    let mut failed = Vec::new();
+    let mut check = |route: &str, s: Value| {
+        let got = e.info_of(&s, "a.zip");
+        if got != recorded {
+            failed.push(format!("{route}: {got}"));
+        }
+    };
+    let has_a = |s: &Value| s["files"].as_array().is_some_and(|f| f.iter().any(|p| p.as_str().unwrap().ends_with("/files/a.zip")));
+
+    for (route, cmd, view) in [("似ている画像", "look-alike", "look-alike"), ("同じ内容", "same-content", "same-content")] {
+        let s = e.reopen_folder("card", 3);
+        e.send(&[&format!("{cmd} {}", Env::index_of(&s, "a.zip"))]);
+        check(route, e.wait_search(route, Duration::from_secs(20), |s| s["similar_view"] == view && has_a(s) && s["list_info"].is_object()));
+    }
+
+    e.reopen_folder("card", 3);
+    e.send(&["tab favorites", "view-mode list"]);
+    check("お気に入り", e.wait_search("favorites listed", Duration::from_secs(20), |s| s["tab"] == "favorites" && s["archives"] == 1 && has_a(s)));
+
+    e.reopen_folder("card", 3);
+    e.send(&["tab search", "search-text zip", "search-start", "view-mode list"]);
+    check("検索", e.wait_search("search listed", Duration::from_secs(30), |s| s["tab"] == "search" && s["archives"] == 3 && s["any_running"] == false));
+
+    e.reopen_folder("card", 3);
+    // リストへは結果が出てから切り替える（同時に送ると、移る前のフォルダがリストで一瞬描かれ、記録が読まれてしまう）。
+    e.send(&["tag-search"]);
+    e.wait_search("tag search listed", Duration::from_secs(30), |s| s["tab"] == "tag" && s["archives"] == 1 && has_a(s));
+    e.send(&["view-mode list"]);
+    check("タグ検索", e.search());
+
+    let s = e.reopen_folder("card", 3);
+    e.send(&[&format!("goto-virtual {}", Env::index_of(&s, "a.zip"))]);
+    let s = e.wait_search("virtual folder listed", Duration::from_secs(60), |s| {
+        s["tab"] == "virtual" && s["scan_state"] == "done" && s["archives"] == 3 && s["dir_sims"].as_u64() >= Some(2)
+    });
+    e.send(&[&format!("look-alike {}", Env::index_of(&s, "a.zip"))]);
+    check("仮想フォルダから似ている画像", e.wait_search("look-alike in virtual", Duration::from_secs(20), |s| s["similar_view"] == "look-alike" && has_a(s)));
+
+    assert!(failed.is_empty(), "記録が出ない経路: {failed:#?}");
+}
+
+/// 横断表示から開いたファイルも、ページ数・詳細が記録される（以前は、表示中のフォルダのファイルだけ書き込みが落ちた）。
+#[test]
+#[ignore = "needs Xephyr + GPU rendering; run explicitly"]
+fn opening_a_file_from_the_similar_view_records_its_details() {
+    if skip() { return; }
+    let mut e = Env::new("cross-record");
+    e.make_similar_zips();
+    e.launch();
+    e.open_and_wait_ledger(3);
+    let s = e.reopen_folder("list", 3);
+    assert!(e.info_of(&s, "b.zip").is_null(), "前提: b.zip は未記録");
+
+    e.send(&[&format!("look-alike {}", Env::index_of(&s, "b.zip"))]);
+    e.wait_search("similar view", Duration::from_secs(20), |s| s["similar_view"] == "look-alike");
+    e.open_and_close("b.zip");
+    let s = e.search();
+    assert_eq!(s["similar_view"], "look-alike", "ビューアーを閉じても類似ビューのまま");
+    assert_eq!(e.info_of(&s, "b.zip")["pages"], 3, "類似ビューの列にもすぐ出る");
+
+    let s = e.reopen_folder("list", 3);
+    assert_eq!(e.info_of(&s, "b.zip")["pages"], 3, "フォルダに戻っても残っている");
+}
+
+/// 類似ビューを開いたまま試用を確定しても、タグ抽出の処理済みスタンプが残る。
+#[test]
+#[ignore = "needs Xephyr + GPU rendering; run explicitly"]
+fn confirming_a_tag_trial_in_the_similar_view_keeps_the_scan_stamps() {
+    if skip() { return; }
+    let mut e = Env::new("cross-trial");
+    e.make_similar_zips();
+    e.launch();
+    e.open_and_wait_ledger(3);
+    let s = e.reopen_folder("list", 3);
+    assert_eq!(s["tag_stamps"], 0);
+    e.send(&["trial-seed", &format!("look-alike {}", Env::index_of(&s, "a.zip"))]);
+    e.wait_search("similar view", Duration::from_secs(20), |s| s["similar_view"] == "look-alike");
+    e.send(&["trial-confirm"]);
+    assert_eq!(e.search()["tag_stamps"], 3, "走査の対象3件が処理済みになる");
+}
+
+/// 横断表示から開いて壊れていると分かった書庫も、そのフォルダのDBに無効として記録される（開き直すと一覧に出ない）。
+#[test]
+#[ignore = "needs Xephyr + GPU rendering; run explicitly"]
+fn a_broken_archive_opened_from_search_results_is_remembered_as_invalid() {
+    if skip() { return; }
+    let mut e = Env::new("cross-invalid");
+    e.make_similar_zips();
+    std::fs::write(e.files_dir().join("z_broken.zip"), b"this is not a zip file").unwrap();
+    e.launch();
+    e.open_and_wait_ledger(4);
+    e.reopen_folder("list", 4);
+    e.send(&["close", "tab search", "search-text z_broken", "search-start"]);
+    let s = e.wait_search("search listed", Duration::from_secs(30), |s| s["archives"] == 1 && s["any_running"] == false);
+    e.send(&[&format!("open-file {}", Env::index_of(&s, "z_broken.zip"))]);
+    e.wait_search("open failed", Duration::from_secs(30), |s| s["open_pending"] == false);
+    let s = e.reopen_folder("list", 3);
+    assert!(!s["files"].to_string().contains("z_broken.zip"));
+}

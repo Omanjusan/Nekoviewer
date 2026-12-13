@@ -69,6 +69,22 @@ pub enum ExploreCmd {
     GotoVirtual { idx: usize, pick: Option<usize> },
     /// 履歴の idx 番目（0 始まり）を選んで表示する
     SearchSelect(usize),
+    /// 一覧の idx 番目の「？」を押したのと同じく、似ている画像ビューを開く
+    LookAlike(usize),
+    /// 一覧の idx 番目の重複マーカーを押したのと同じく、同じ内容の一覧を開く
+    SameContent(usize),
+    /// 一覧の idx 番目をビューアーで開く（ダブルクリックと同じ）
+    OpenFile(usize),
+    /// 一覧の idx 番目を、フォルダ指定なしのお気に入りに登録する（テストの準備用）
+    FavoriteAdd(usize),
+    /// 一覧の idx 番目に、マスターの先頭の要素のタグを付ける（テストの準備用）
+    TagAdd(usize),
+    /// `TagAdd` と同じ要素で、タグ検索タブを開く（チップの「この要素をタグ検索」と同じ）
+    TagSearch,
+    /// 表示中のフォルダの全ファイルを走査の対象とした「試用中」の状態を作る（テストの準備用）
+    TrialSeed,
+    /// 試用の「確定」（確認ダイアログの確定ボタンと同じ）
+    TrialConfirm,
 }
 
 /// `cmd.txt` の1行の解釈結果。
@@ -139,6 +155,14 @@ pub fn parse_explore_line(line: &str) -> Option<ExploreCmd> {
             _ => None,
         },
         "search-select" => arg.parse().ok().map(ExploreCmd::SearchSelect),
+        "look-alike" => arg.parse().ok().map(ExploreCmd::LookAlike),
+        "same-content" => arg.parse().ok().map(ExploreCmd::SameContent),
+        "open-file" => arg.parse().ok().map(ExploreCmd::OpenFile),
+        "favorite-add" => arg.parse().ok().map(ExploreCmd::FavoriteAdd),
+        "tag-add" => arg.parse().ok().map(ExploreCmd::TagAdd),
+        "tag-search" if arg.is_empty() => Some(ExploreCmd::TagSearch),
+        "trial-seed" if arg.is_empty() => Some(ExploreCmd::TrialSeed),
+        "trial-confirm" if arg.is_empty() => Some(ExploreCmd::TrialConfirm),
         _ => None,
     }
 }
@@ -300,6 +324,15 @@ mod tests {
         assert_eq!(parse_explore_line("goto-virtual 4 1 2"), None);
         assert_eq!(parse_explore_line("search-select 2"), Some(ExploreCmd::SearchSelect(2)));
         assert_eq!(parse_explore_line("search-select x"), None);
+        assert_eq!(parse_explore_line("look-alike 1"), Some(ExploreCmd::LookAlike(1)));
+        assert_eq!(parse_explore_line("look-alike"), None);
+        assert_eq!(parse_explore_line("same-content 0"), Some(ExploreCmd::SameContent(0)));
+        assert_eq!(parse_explore_line("open-file 3"), Some(ExploreCmd::OpenFile(3)));
+        assert_eq!(parse_explore_line("favorite-add 2"), Some(ExploreCmd::FavoriteAdd(2)));
+        assert_eq!(parse_explore_line("tag-add 2"), Some(ExploreCmd::TagAdd(2)));
+        assert_eq!(parse_explore_line("tag-search"), Some(ExploreCmd::TagSearch));
+        assert_eq!(parse_explore_line("trial-seed"), Some(ExploreCmd::TrialSeed));
+        assert_eq!(parse_explore_line("trial-confirm"), Some(ExploreCmd::TrialConfirm));
     }
 
     #[test]

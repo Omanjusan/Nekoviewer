@@ -276,13 +276,7 @@ impl super::NekoviewApp {
     /// 書けなくても（DBが開けない等）オープンは止めない。
     fn record_archive_meta(&mut self, path: &std::path::Path, page_count: usize, detail: DetailFlag, rating: SourceRating) {
         let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return };
-        let db = if dir == self.current_dir {
-            self.cache_db.clone()
-        } else {
-            crate::neko_dir::neko_dir_for(dir, &self.config)
-                .and_then(|nd| crate::neko_dir::open_cache_db(&nd, dir))
-        };
-        let Some(db) = db else { return };
+        let Some(db) = self.cache_db_for(dir, crate::neko_dir::IfMissing::Create) else { return };
         let mtime = crate::neko_dir::file_mtime(path);
         let size = crate::neko_dir::file_size(path);
         crate::neko_dir::write_archive_meta_full(&db, name, mtime, size, page_count, detail, rating);

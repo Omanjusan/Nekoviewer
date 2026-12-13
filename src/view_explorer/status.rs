@@ -258,13 +258,13 @@ impl NekoviewApp {
         }
     }
 
-    /// ZIPを無効確定してDBにマーカーを書き込む
+    /// ZIPを無効確定し、そのファイルのフォルダのDBにマーカーを書き込む
     pub(super) fn mark_archive_invalid(&mut self, path: &PathBuf) {
         self.invalid_archives.insert(path.clone());
-        if let Some(ref db) = self.cache_db {
-            let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let mtime = neko_dir::file_mtime(path);
-            neko_dir::mark_invalid(db, filename, mtime);
+        if let (Some(dir), Some(filename)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+            && let Some(db) = self.cache_db_for(dir, neko_dir::IfMissing::Create)
+        {
+            neko_dir::mark_invalid(&db, filename, neko_dir::file_mtime(path));
         }
         self.maybe_check_mount_after_failure(path);
     }

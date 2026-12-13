@@ -518,12 +518,7 @@ impl NekoviewApp {
         if rows.is_empty() {
             return;
         }
-        let db = if dir == self.current_dir {
-            self.cache_db.clone()
-        } else {
-            crate::neko_dir::neko_dir_for(dir, &self.config).and_then(|nd| crate::neko_dir::open_cache_db(&nd, dir))
-        };
-        if let Some(db) = db {
+        if let Some(db) = self.cache_db_for(dir, crate::neko_dir::IfMissing::Create) {
             crate::neko_dir::write_tag_scan_stamps(&db, rows);
         }
         self.tag_incr_info = None;
@@ -551,12 +546,7 @@ impl NekoviewApp {
             return;
         }
         let dir = &result.dir;
-        let db = if *dir == self.current_dir {
-            self.cache_db.clone()
-        } else {
-            crate::neko_dir::neko_dir_for(dir, &self.config).and_then(|nd| crate::neko_dir::open_cache_db(&nd, dir))
-        };
-        let Some(db) = db else { return };
+        let Some(db) = self.cache_db_for(dir, crate::neko_dir::IfMissing::Create) else { return };
         crate::neko_dir::merge_archive_meta_batch(&db, &rows);
         self.archive_info.invalidate_dir(dir);
     }

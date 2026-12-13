@@ -135,6 +135,36 @@ pub fn open_cache_db_if_exists(neko_dir: &Path, source_dir: &Path) -> Option<Arc
     open_cache_db(neko_dir, source_dir)
 }
 
+/// フォルダのDBが無いときの扱い。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IfMissing {
+    /// 作らずに None を返す（読むだけのとき）。
+    Skip,
+    /// 作る（記録を書くとき）。
+    Create,
+}
+
+/// `dir` の cache.redb を返す。`held` は呼び出し側が持っている参照（フォルダ, DB）で、`dir` のものならそのまま使う。
+/// 横断表示（お気に入り・検索・類似など）の間、画面は表示中フォルダの参照を外している。
+/// そのときも「表示中のフォルダだから」と諦めず、ほかのフォルダと同じに開き直す。
+pub fn cache_db_for_dir(
+    dir: &Path,
+    held: (&Path, Option<&Arc<Mutex<Database>>>),
+    cache_root: Option<&Path>,
+    if_missing: IfMissing,
+) -> Option<Arc<Mutex<Database>>> {
+    if dir == held.0
+        && let Some(db) = held.1
+    {
+        return Some(Arc::clone(db));
+    }
+    let neko_dir = neko_dir_for_root(dir, cache_root?);
+    match if_missing {
+        IfMissing::Skip => open_cache_db_if_exists(&neko_dir, dir),
+        IfMissing::Create => open_cache_db(&neko_dir, dir),
+    }
+}
+
 /// キャッシュディレクトリ以下の cache.redb を開いて返す。
 /// ディレクトリが存在しなければ作成する。失敗時は None。
 /// 同じDBを既に開いている場合はレジストリの既存ハンドルを返す。
@@ -309,6 +339,32 @@ mod tests {
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
         ))
+    }
+
+    #[test]
+    fn cache_db_for_dir_reopens_the_current_folder_when_the_held_handle_was_dropped() {
+        let root = unique_test_neko_dir("for_dir");
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let cache = root.join("cache");
+        let cache = Some(cache.as_path());
+
+        // 読むだけなら、DBの無いフォルダに空のDBを作らない。
+        assert!(cache_db_for_dir(&a, (&a, None), cache, IfMissing::Skip).is_none());
+        assert!(!neko_dir_for_root(&a, cache.unwrap()).exists());
+
+        let db = cache_db_for_dir(&a, (&a, None), cache, IfMissing::Create).expect("書くときは作る");
+        // 参照を外していても（横断表示の間）、同じDBに届く。
+        let again = cache_db_for_dir(&a, (&a, None), cache, IfMissing::Skip).expect("開き直せる");
+        assert!(Arc::ptr_eq(&db, &again));
+
+        // 手元の参照は、そのフォルダのときだけ使う。別フォルダには渡さない。
+        assert!(Arc::ptr_eq(&db, &cache_db_for_dir(&a, (&a, Some(&db)), None, IfMissing::Skip).unwrap()));
+        assert!(cache_db_for_dir(&b, (&a, Some(&db)), cache, IfMissing::Skip).is_none());
+        let other = cache_db_for_dir(&b, (&a, Some(&db)), cache, IfMissing::Create).unwrap();
+        assert!(!Arc::ptr_eq(&db, &other));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crate::neko_dir::{self, ArchiveMetaRow};
 
@@ -45,19 +46,20 @@ impl ArchiveInfoCache {
 }
 
 impl NekoviewApp {
+    /// `dir` の cache.redb。ファイルを1件ずつ扱う読み書き（記録・列の値など）は、横断表示の間も届くように、
+    /// `cache_db` を直接見ずにこれを通す。
+    pub(super) fn cache_db_for(&self, dir: &Path, if_missing: neko_dir::IfMissing) -> Option<Arc<Mutex<redb::Database>>> {
+        let root = self.config.cache_root();
+        neko_dir::cache_db_for_dir(dir, (&self.current_dir, self.cache_db.as_ref()), root.as_deref(), if_missing)
+    }
+
     /// ファイルの記録（ページ数・詳細有無）。記録が無ければ None。
     /// 現物と一致するか（`is_current`）は呼び出し側が、手持ちの mtime・size で確認する。
     pub(super) fn archive_info_of(&self, path: &Path) -> Option<ArchiveMetaRow> {
         let dir = path.parent()?;
         let name = path.file_name()?.to_str()?;
         self.archive_info.get_or_load(dir, name, || {
-            let db = if dir == self.current_dir {
-                self.cache_db.clone()
-            } else {
-                neko_dir::neko_dir_for(dir, &self.config)
-                    .and_then(|nd| neko_dir::open_cache_db_if_exists(&nd, dir))
-            };
-            db.map(|db| neko_dir::read_all_archive_meta(&db)).unwrap_or_default()
+            self.cache_db_for(dir, neko_dir::IfMissing::Skip).map(|db| neko_dir::read_all_archive_meta(&db)).unwrap_or_default()
         })
     }
 }
